@@ -108,16 +108,26 @@ AUC 0.817 and accuracy 73.2% (Questionable listings only: AUC 0.665, accuracy 62
 .venv/Scripts/streamlit run app.py --server.address 127.0.0.1
 ```
 
-The app shows every game of the day, with both teams side by side and every listed player's chance to play:
+The app, **NBA - Will He Play?**, shows every game of the day with both teams side by side.
+
+**Who is shown:** a player appears if his **first** listing for the game was Probable,
+Questionable or Doubtful. He stays on the board whatever his status becomes. G League listings are
+left out.
+
+**Chance to play:**
 
 - **Questionable / Probable / Doubtful:** the model.
 - **Out:** 0%.
 - **Available, or dropped from the report:** 100%.
 - **After the game:** 100% if he played, 0% if not.
-- **Non-injury reasons (G League, personal):** the historical play rate for that status.
 
-While the app is open, it fetches the newest reports and rescores every 15 minutes (`UPDATE_MINUTES`).
-The live pipeline is `willheplay/live.py`, and it caches its downloads in `data/live/` (gitignored).
+**Reason:** the text after the report's category prefix ("Injury/Illness - Left Ankle Sprain" shows as
+"Left Ankle Sprain").
+
+**Updates:** the app updates itself. Every minute it checks whether the NBA has published a new
+injury report (one comes out every 15 minutes), and it rescores as soon as one appears. The schedule,
+box scores and game status refresh every 30 minutes, and the page redraws every 30 seconds. The live
+pipeline is `willheplay/live.py`; its downloads are cached in `data/live/` (gitignored).
 
 ## Source
 

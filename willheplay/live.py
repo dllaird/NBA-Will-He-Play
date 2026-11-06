@@ -93,9 +93,9 @@ def _rs(d: dict, i: int = 0) -> pd.DataFrame:
     return pd.DataFrame(rs[i]["rowSet"], columns=rs[i]["headers"])
 
 
-def _schedule(season: str) -> pd.DataFrame:
+def _schedule(season: str, refresh: bool = True) -> pd.DataFrame:
     from nba_api.stats.endpoints import scheduleleaguev2
-    sd = _nba(lambda: scheduleleaguev2.ScheduleLeagueV2(season=season, timeout=90), f"schedule_{season}", refresh=True)
+    sd = _nba(lambda: scheduleleaguev2.ScheduleLeagueV2(season=season, timeout=90), f"schedule_{season}", refresh=refresh)
     rows = [{"game_id": g["gameId"], "tip_time_utc": g["gameDateTimeUTC"], "home": g["homeTeam"]["teamTricode"],
              "away": g["awayTeam"]["teamTricode"], "game_status": g["gameStatus"]}
             for gd in sd["leagueSchedule"]["gameDates"] for g in gd["games"] if g["gameId"].startswith("002")]
@@ -152,7 +152,9 @@ def _fetch_reports(games: pd.DataFrame, date: str) -> dict:
             row["last_modified_utc"] = parsedate_to_datetime(lm).astimezone(dt.timezone.utc).isoformat() if lm else ""
         elif row["http_status"] == "200":
             row["http_status"] = "200-notpdf"
-        if row["http_status"] in ("200", "403", "404"):
+        # a slot can return 403/404 until its report is published: only treat that as final after an hour
+        final_missing = row["http_status"] in ("403", "404") and t < dt.datetime.now(ET) - dt.timedelta(hours=1)
+        if row["http_status"] == "200" or final_missing:
             new = not log.exists()
             with log.open("a", newline="", encoding="utf-8") as f:
                 w = csv.DictWriter(f, fieldnames=fields)
@@ -256,13 +258,13 @@ def _box(pl: pd.DataFrame) -> pd.DataFrame:
     return b[["game_id", "person_id", "seconds", "played"]]
 
 
-def build_board(date: str, fetch: bool = True) -> pd.DataFrame:
+def build_board(date: str, fetch: bool = True, refresh_stats: bool = True) -> pd.DataFrame:
     season = season_of(date)
     prev = prior_season(season)
-    games = _schedule(season)
-    pl, tl = _gamelogs(season, refresh=fetch)
+    games = _schedule(season, refresh=refresh_stats or not (LIVE / "nba" / f"schedule_{season}.json").exists())
+    pl, tl = _gamelogs(season, refresh=refresh_stats)
     pl0, tl0 = _gamelogs(prev, refresh=False)
-    cap, cap0 = _players(season, refresh=fetch), _players(prev, refresh=False)
+    cap, cap0 = _players(season, refresh=refresh_stats), _players(prev, refresh=False)
     done = _fetch_reports(games, date) if fetch else {}
     if not fetch:
         log = LIVE / "reports_log.csv"
@@ -302,11 +304,19 @@ def build_board(date: str, fetch: bool = True) -> pd.DataFrame:
                                   (1 - (rows.p_played_before + 3.6) / (rows.p_listed_before + 4)))
 
     # ---- the day's board: each player's latest row for each game on `date`
-    day = rows[rows.game_date == date].copy()
+    day = rows[(rows.game_date == date) & (rows.reason_category != "g_league")].copy()
     if day.empty:
         return pd.DataFrame()
     day["rt"] = pd.to_datetime(day.report_time_utc, utc=True)
     day = day.sort_values("rt")
+    latest_report = day.rt.max()
+    # only players whose FIRST listing for the game was Probable, Questionable or Doubtful (they stay on the
+    # board whatever their status becomes later)
+    first = day.groupby(["game_id", "person_id"]).status.first()
+    keep = first[first.isin(["Probable", "Questionable", "Doubtful"])].index
+    day = day[pd.MultiIndex.from_frame(day[["game_id", "person_id"]]).isin(keep)]
+    if day.empty:
+        return pd.DataFrame()
     team_last = day.groupby(["game_id", "team_code"]).rt.max().rename("team_last")
     path = day.groupby(["game_id", "person_id"]).status.agg(
         lambda s: " → ".join(ABBR.get(x, x) for x in s[s.ne(s.shift())]))
@@ -348,9 +358,13 @@ def build_board(date: str, fetch: bool = True) -> pd.DataFrame:
     last["game_state"] = last.game_status.map({1: "Scheduled", 2: "In progress", 3: "Final"}).fillna("Scheduled")
     last["side"] = np.where(last.team_code == last.home, "home", "away")
     last["as_of"] = last.team_last.dt.tz_convert(ET).dt.strftime("%I:%M %p").str.lstrip("0")
+    # reason without its category prefix: "Injury/Illness - Left Ankle; Sprain" -> "Left Ankle; Sprain"
+    last["reason"] = last.reason_raw.fillna("").str.split(" - ", n=1).str[-1].str.strip()
     cols = ["game_id", "tip", "tip_et", "game_state", "home", "away", "side", "team_code", "person_id", "player_name",
-            "status", "statuses", "reason_raw", "chance", "basis", "as_of"]
-    return last[cols].sort_values(["tip", "game_id", "side", "chance"], ascending=[True, True, True, False])
+            "status", "statuses", "reason", "reason_category", "chance", "basis", "as_of"]
+    out = last[cols].sort_values(["tip", "game_id", "side", "chance"], ascending=[True, True, True, False])
+    out.attrs["latest_report"] = latest_report
+    return out
 
 
 def day_games(date: str) -> pd.DataFrame:
@@ -370,17 +384,35 @@ def day_games(date: str) -> pd.DataFrame:
     return g
 
 
-def update(date: str | None = None) -> dict:
-    """Fetch + score + write data/live/board_<date>.csv. Thread-safe; returns the status dict."""
+def new_reports(date: str | None = None) -> int:
+    """Poll the report slots of `date` that are not fetched yet; return how many new PDFs arrived.
+    Cheap: earlier slots are cached, so this makes a few requests at most."""
+    date = date or today_et()
+    p = LIVE / "nba" / f"schedule_{season_of(date)}.json"
+    if not p.exists():
+        return 1                                      # nothing cached yet: force a full update
+    log = LIVE / "reports_log.csv"
+    count = lambda: sum(1 for r in csv.DictReader(log.open(newline="", encoding="utf-8"))
+                        if r["http_status"] == "200") if log.exists() else 0
+    before = count()
+    _fetch_reports(_schedule(season_of(date), refresh=False), date)
+    return count() - before
+
+
+def update(date: str | None = None, refresh_stats: bool = True) -> dict:
+    """Fetch + score + write data/live/board_<date>.csv. Thread-safe; returns the status dict.
+    refresh_stats=False reuses the cached schedule / game logs (used right after a new report arrives)."""
     date = date or today_et()
     if not _lock.acquire(blocking=False):
         return read_status()
     t0 = time.time()
     try:
         _write_status(running=True, started=dt.datetime.now(ET).isoformat(timespec="seconds"), date=date)
-        board = build_board(date)
+        board = build_board(date, refresh_stats=refresh_stats)
         board.to_csv(LIVE / f"board_{date}.csv", index=False)
+        lr = board.attrs.get("latest_report")
         _write_status(running=False, ok=True, rows=len(board), seconds=round(time.time() - t0), error="",
+                      latest_report=lr.tz_convert(ET).isoformat(timespec="seconds") if lr is not None else "",
                       finished=dt.datetime.now(ET).isoformat(timespec="seconds"))
     except Exception as e:  # keep the app alive; surface the error
         _write_status(running=False, ok=False, seconds=round(time.time() - t0), error=repr(e)[-2000:],
