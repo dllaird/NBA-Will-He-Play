@@ -174,7 +174,7 @@ rebuild it with `scripts/build_dataset.py`.
 - **Kept but flagged:** G League, personal and suspension rows stay in the file with `in_model = 0`.
 - **Duplicates:** a player listed twice on one report keeps the later row.
 
-**Checkpoint rows.** Since 2023-24 reports come every 15 minutes, so one player-game can have dozens
+**Checkpoint rows.** Since December 22, 2025 reports come every 15 minutes (hourly before), so one player-game can have dozens
 of near-identical rows. The model is fitted on the **checkpoint rows**: `at_T24h … at_T30m = 1` marks the row from the
 team's latest report at or before that many hours before tip.
 
@@ -184,7 +184,7 @@ team's latest report at or before that many hours before tip.
 | `season`, `game_id`, `game_date` | Season (e.g. 2025-26), NBA game ID, game date (ET) |
 | `tip_time_utc` | Scheduled tip, UTC |
 | `report_id`, `report_time_utc` | Report file name and its publication time (UTC) |
-| `hourly_equivalent` | `True` for hourly reports and, in the 15-minute era, the report published at the same minute past the hour as the hourly ones were |
+| `hourly_equivalent` | `True` for every report before December 22, 2025, when reports were hourly (published around :30). From that date reports come every 15 minutes, and only the :30 report each hour is `True`. Filtering to `True` gives one report per hour across all five seasons |
 | `team_code`, `opponent`, `home` | Player's team, opponent, 1 if home |
 | `person_id`, `player_name` | stats.nba.com PERSON_ID, name as printed on the report |
 | `status` | Out / Doubtful / Questionable / Probable / Available |
