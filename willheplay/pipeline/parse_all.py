@@ -16,7 +16,6 @@ from .util import get_logger
 log = get_logger("willheplay.parse_all")
 PARSER_VERSION = 3  # bump to invalidate the per-PDF parse cache
 PARSED = INTERIM / "parsed"
-PARSED.mkdir(exist_ok=True)
 
 
 def _one(args):
@@ -46,6 +45,7 @@ def _one(args):
 
 
 def run(workers: int = 16) -> tuple[pd.DataFrame, pd.DataFrame]:
+    PARSED.mkdir(parents=True, exist_ok=True)
     log_df = pd.read_csv(INTERIM / "reports_log.csv", dtype=str)
     ok = log_df[log_df.http_status == "200"].drop_duplicates("filename", keep="last")
     tasks = list(zip(ok.filename, ok.sha256))

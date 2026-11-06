@@ -26,7 +26,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from willheplay.pipeline.config import DATASET, INTERIM, PROCESSED  # noqa: E402
+from willheplay.pipeline.config import DATASET, INTERIM, PROCESSED, ensure_build_dirs  # noqa: E402
 
 
 def stage_download() -> None:
@@ -63,6 +63,7 @@ def stage_dataset(source_dir: Path | None) -> Path:
     games = pd.read_parquet(base_i / "games_base.parquet")
     box = pd.read_parquet(base_i / "box_players.parquet")
     out = build(li, games, box)
+    DATASET.mkdir(parents=True, exist_ok=True)
     path = DATASET / "will_he_play.csv"
     out.to_csv(path, index=False)
     print(f"wrote {path}  rows={len(out):,}  in_model={int(out.in_model.sum()):,}  "
@@ -75,6 +76,8 @@ def main() -> None:
     ap.add_argument("--stage", choices=["download", "parse", "build", "dataset", "all"], default="all")
     ap.add_argument("--source-dir", type=Path, help="data directory of an existing build (for --stage dataset)")
     a = ap.parse_args()
+    if a.stage in ("download", "parse", "build", "all"):
+        ensure_build_dirs()                       # intermediate files live in data/build/ (gitignored)
     if a.stage in ("download", "all"):
         stage_download()
     if a.stage in ("parse", "all"):

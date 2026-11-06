@@ -5,17 +5,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]          # Will-He-Play/
 DATA = ROOT / "data"
-RAW = DATA / "raw"
+DATASET = DATA / "dataset"                         # the published table: data/dataset/will_he_play.csv
+# everything below exists only while rebuilding from source (scripts/build_dataset.py), under data/build/
+BUILD = DATA / "build"
+RAW = BUILD / "raw"
 RAW_REPORTS = RAW / "reports"                      # NBA official injury report PDFs
 RAW_NBA = RAW / "nba_api"                          # cached stats.nba.com responses
-INTERIM = DATA / "interim"
-PROCESSED = DATA / "processed"
-DATASET = DATA / "dataset"
-AUDIT = DATA / "audit"
-LOGS = DATA / "logs"
+INTERIM = BUILD / "interim"
+PROCESSED = BUILD / "processed"
+AUDIT = BUILD / "audit"
+LOGS = BUILD / "logs"
 
-for _p in (RAW_REPORTS, RAW_NBA, INTERIM, PROCESSED, DATASET, AUDIT, LOGS):
-    _p.mkdir(parents=True, exist_ok=True)
+
+def ensure_build_dirs() -> None:
+    """Create the build directories. Called by the rebuild stages only, never on import."""
+    for p in (RAW_REPORTS, RAW_NBA, INTERIM, PROCESSED, AUDIT, LOGS):
+        p.mkdir(parents=True, exist_ok=True)
 
 SEASONS = ["2021-22", "2022-23", "2023-24", "2024-25", "2025-26"]
 

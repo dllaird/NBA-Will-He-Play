@@ -22,7 +22,8 @@ python -m venv .venv
 | `build` | Builds games and box scores, and matches report rows to games, teams and players (`name_overrides.csv` fixes known name mismatches) |
 | `dataset` | Writes `data/dataset/will_he_play.csv` |
 
-Run a single stage with `--stage <name>`. Every stage caches its work and can be resumed. The first
+Run a single stage with `--stage <name>`. Every stage caches its work in `data/build/` (created only
+when you rebuild; gitignored) and can be resumed. The first
 full download is large (tens of thousands of PDFs and about 6,000 box scores) and is rate limited to about one request
 per second per host, so expect it to take days. `--stage dataset --source-dir <data dir>` builds the
 table from an existing build's `processed/listings.parquet`, `interim/games_base.parquet` and

@@ -18,10 +18,11 @@ def get_logger(name: str) -> logging.Logger:
         fmt = logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s")
         sh = logging.StreamHandler(sys.stdout)
         sh.setFormatter(fmt)
-        fh = logging.FileHandler(LOGS / f"{name.split('.')[-1]}.log", encoding="utf-8")
-        fh.setFormatter(fmt)
         log.addHandler(sh)
-        log.addHandler(fh)
+        if LOGS.is_dir():                     # log files only during a rebuild (data/build/logs)
+            fh = logging.FileHandler(LOGS / f"{name.split('.')[-1]}.log", encoding="utf-8")
+            fh.setFormatter(fmt)
+            log.addHandler(fh)
         log.propagate = False
     return log
 
