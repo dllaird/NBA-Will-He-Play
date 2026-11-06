@@ -60,9 +60,16 @@ def main() -> None:
     m_all = metrics(p, te.played.values)
     q = (te.status == "Questionable").values
     m_q = metrics(p[q], te.played.values[q])
+    # baseline: each status's training-season play rate
+    base = te.status.map(tr.groupby("status").played.mean()).values
+    m_base = metrics(base, te.played.values)
+    by_ck = {a: metrics(p[(te.anchor == a).values], te.played.values[(te.anchor == a).values]) for a in ANCHORS}
     print("held-out 2025-26 (trained 2021-22..2024-25):")
     print("  all listings :", {k: round(v, 4) for k, v in m_all.items()})
     print("  Questionable :", {k: round(v, 4) for k, v in m_q.items()})
+    print("  status-only baseline:", {k: round(v, 4) for k, v in m_base.items()})
+    for a, m in by_ck.items():
+        print(f"  {a:5s}:", {k: round(v, 4) for k, v in m.items()})
 
     coef = fit(st)
     # fallback play rates for listings the model does not cover (non-health reasons), by status
@@ -70,7 +77,8 @@ def main() -> None:
             & (ck.reason_category != "g_league")].groupby("status").played.mean().round(4).to_dict()
     save_weights(coef, {"trained_on": sorted(st.season.unique()), "n_train": int(len(st)),
                         "fallback_play_rate_non_health": fb,
-                        "heldout_2025_26": {"all": m_all, "questionable": m_q}})
+                        "heldout_2025_26": {"all": m_all, "questionable": m_q, "status_only_baseline": m_base,
+                                            "by_checkpoint": by_ck}})
     print("\nweights ->", WEIGHTS)
     print(coef.drop([c for c in coef.index if c.startswith("team_code[")]).round(3).to_string())
 
