@@ -83,23 +83,41 @@ row from the team's latest report at or before that many hours before tip. For e
 games that tipped before the row's game. Values do not depend on whether the player appears in
 the game's box score. `played` and `minutes_played` are the only post-game columns.
 
-## Compact model
+## Model
 
-```r
-d <- read.csv("data/dataset/will_he_play.csv")
-d <- subset(d, in_model == 1 & at_T90m == 1)        # or stack every checkpoint
-d$status <- relevel(factor(d$status), "Questionable")
-d$trend <- relevel(factor(d$trend), "Unchanged")
-d$prev_game <- relevel(factor(d$prev_game), "not_listed")
-d$reason <- relevel(factor(d$reason), "injury")
-m <- glm(played ~ status * log_hours_to_tip + status * minutes_z + trend + log_streak + reason +
-           minutes_missing + back_to_back + log_hours_on_report + q_record + p_record + prev_game + team_code,
-         family = binomial, data = d)
+`scripts/fit_model.py` fits the compact model, a logistic regression with 11 terms, on the
+model-eligible checkpoint rows. It saves the weights to `models/will_he_play_glm.json` (committed),
+along with each player's career Questionable / Probable record (`models/player_history.csv`).
+
+```bash
+.venv/Scripts/python scripts/fit_model.py
 ```
 
-When stacking checkpoints, the paper set `log_hours_to_tip` to the checkpoint's own hours (log 24, log 12, …,
-log 0.5) and measured `hours_on_report` at the checkpoint. The per-report values in the file are
-measured at the report's publication time.
+```
+logit P(play) = status * log_hours_to_tip + status * minutes_z + trend + log_streak + reason
+              + minutes_missing + back_to_back + log_hours_on_report + q_record + p_record + prev_game + team
+```
+
+The design matrix is built by `willheplay/model.py`, shared by fitting and scoring. Fitted on
+2021-22 to 2024-25 and scored on the held-out 2025-26 season, the model reaches log loss 0.496,
+AUC 0.817 and accuracy 73.2% (Questionable listings only: AUC 0.665, accuracy 62.7%).
+
+## App
+
+```bash
+.venv/Scripts/streamlit run app.py --server.address 127.0.0.1
+```
+
+The app shows every game of the day, with both teams side by side and every listed player's chance to play:
+
+- **Questionable / Probable / Doubtful:** the model.
+- **Out:** 0%.
+- **Available, or dropped from the report:** 100%.
+- **After the game:** 100% if he played, 0% if not.
+- **Non-injury reasons (G League, personal):** the historical play rate for that status.
+
+While the app is open, it fetches the newest reports and rescores every 15 minutes (`UPDATE_MINUTES`).
+The live pipeline is `willheplay/live.py`, and it caches its downloads in `data/live/` (gitignored).
 
 ## Source
 
