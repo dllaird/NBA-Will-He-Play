@@ -1,0 +1,14 @@
+season,team,player_name_raw,person_id,note
+2021-22,CLE,"Nembhard Jr., RJ",1630612,stats.nba.com name Ruben Nembhard Jr.
+2024-25,WAS,"Carrington, Carlton",1642267,stats.nba.com name Bub Carrington
+2024-25,WAS,"Sarr, Alexandre",1642259,stats.nba.com name Alex Sarr
+2022-23,POR,"Williams, Jeenathan",1631466,stats.nba.com name Nate Williams
+2024-25,UTA,"Jones, David",1642357,stats.nba.com name David Jones Garcia (debut 2025-26 SAS; no 2024-25 appearance)
+2025-26,ATL,"Djurisic, Nikola",-1,no NBA appearance in study window; synthetic ID (D20)
+2025-26,ATL,"Ndiaye, Eli John",-2,no NBA appearance in study window; synthetic ID (D20)
+2024-25,CHI,"Steward, DJ",-3,no NBA appearance in study window; synthetic ID (D20)
+2025-26,GSW,"Toohey, Alex",-4,no NBA appearance in study window; synthetic ID (D20)
+2025-26,SAS,"Mangas, Kyle",-5,no NBA appearance in study window; synthetic ID (D20)
+2025-26,TOR,"Key, Tyreke",-6,no NBA appearance in study window; synthetic ID (D20)
+2023-24,PHI,"Tubelis, Azuolas",-7,no NBA appearance in study window; synthetic ID (D20)
+2023-24,UTA,"Kinsey, Taevion",-8,no NBA appearance in study window; synthetic ID (D20)
