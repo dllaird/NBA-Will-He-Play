@@ -1,100 +1,97 @@
-"""Fit the compact Will-He-Play GLM on data/dataset/will_he_play.csv and save its weights.
+"""Fit the Will-He-Play model on data/dataset/will_he_play.csv and save it to models/.
 
-Training rows: model-eligible listings (in_model = 1) at the six checkpoints (at_T24h ... at_T30m),
-stacked: a row on the team's latest report at several checkpoints appears once per checkpoint.
+  1. Out-of-sample accuracy, rolling forward one season at a time: each test season (2022-23 onward) is
+     scored by a model fitted only on earlier seasons, with its penalty C chosen on the last 20% (by date)
+     of those training seasons.
+  2. The final model: C chosen the same way on all training seasons, then fitted on all of them.
 
-  1. checks out-of-sample accuracy: fit 2021-22..2024-25, score 2025-26
-  2. refits on every season and writes
-       models/will_he_play_glm.json   coefficients + fallback play rates + metrics
-       models/player_history.csv      each player's Questionable / Probable record through the data's last season
-                                      (career offsets used when scoring a new season)
+Writes models/will_he_play.joblib (the model), models/will_he_play.json (C, training data, accuracy, and the
+typical listing per status that the board's explanations compare against) and
+models/player_history.csv (career Questionable records, copied from data/dataset/; used by the live board).
 
 Usage (from the repository root):  python scripts/fit_model.py
 """
 from __future__ import annotations
 
+import datetime as dt
+import shutil
 import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import statsmodels.api as sm
+import sklearn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from willheplay.model import LEVELS, NUMERIC, WEIGHTS, design, save_weights  # noqa: E402
+from willheplay.model import C_GRID, HISTORY, fit, predict, reference, save  # noqa: E402
 from willheplay.pipeline.config import DATASET  # noqa: E402
 
-ANCHORS = ["T24h", "T12h", "T6h", "T3h", "T90m", "T30m"]
-HEALTH = ["injury", "illness", "injury_management", "rest"]
-USE = ["season", "game_id", "person_id", "team_code", "status", "reason_category", "reason", "trend", "prev_game",
-       "played"] + NUMERIC + [f"at_{a}" for a in ANCHORS] + ["in_model"]
+FIRST_TEST = "2022-23"
+
+
+def log_loss(p, y) -> float:
+    p = np.clip(p, 1e-6, 1 - 1e-6)
+    return float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)))
+
+
+def auc(p, y) -> float:
+    r = pd.Series(p).rank().values
+    n1 = y.sum(); n0 = len(y) - n1
+    return float((r[y == 1].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
 
 
 def metrics(p, y) -> dict:
-    p = np.clip(p, 1e-6, 1 - 1e-6)
-    r = pd.Series(p).rank().values
-    n1 = y.sum(); n0 = len(y) - n1
-    return {"n": int(len(y)), "log_loss": float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))),
-            "brier": float(np.mean((p - y) ** 2)), "auc": float((r[y == 1].sum() - n1 * (n1 + 1) / 2) / (n1 * n0)),
-            "accuracy": float(np.mean((p > 0.5) == y))}
+    return {"n": int(len(y)), "log_loss": round(log_loss(p, y), 4), "brier": round(float(np.mean((p - y) ** 2)), 4),
+            "auc": round(auc(p, y), 4), "played_rate": round(float(y.mean()), 4), "mean_p": round(float(p.mean()), 4)}
 
 
-def fit(d: pd.DataFrame) -> pd.Series:
-    X = design(d)
-    res = sm.GLM(d.played.values, X, family=sm.families.Binomial()).fit()
-    return res.params
+def choose_C(d: pd.DataFrame) -> float:
+    cut = d.game_date.quantile(0.8)
+    a, b = d[d.game_date <= cut], d[d.game_date > cut]
+    scores = {C: log_loss(predict(fit(a, C), b), b.played.values) for C in C_GRID}
+    return min(scores, key=scores.get)
 
 
 def main() -> None:
-    path = DATASET / "will_he_play.csv"
-    print("reading", path)
-    df = pd.read_csv(path, usecols=USE, dtype={"game_id": str})
-    ck = pd.concat([df[df[f"at_{a}"] == 1].assign(anchor=a) for a in ANCHORS], ignore_index=True)
-    st = ck[ck.in_model == 1].copy()
-    print(f"checkpoint rows: {len(ck):,}  model rows: {len(st):,}")
+    d = pd.read_csv(DATASET / "will_he_play.csv", dtype={"game_id": str})
+    d["game_date"] = pd.to_datetime(d.game_date)
+    seasons = sorted(d.season.unique())
+    print(f"{len(d):,} training rows, seasons {seasons[0]}..{seasons[-1]}")
 
-    tr, te = st[st.season != "2025-26"], st[st.season == "2025-26"]
-    b = fit(tr)
-    X = design(te)
-    p = 1 / (1 + np.exp(-(X.values @ b.reindex(X.columns).values)))
-    m_all = metrics(p, te.played.values)
-    q = (te.status == "Questionable").values
-    m_q = metrics(p[q], te.played.values[q])
-    # baseline: each status's training-season play rate
-    base = te.status.map(tr.groupby("status").played.mean()).values
-    m_base = metrics(base, te.played.values)
-    by_ck = {a: metrics(p[(te.anchor == a).values], te.played.values[(te.anchor == a).values]) for a in ANCHORS}
-    print("held-out 2025-26 (trained 2021-22..2024-25):")
-    print("  all listings :", {k: round(v, 4) for k, v in m_all.items()})
-    print("  Questionable :", {k: round(v, 4) for k, v in m_q.items()})
-    print("  status-only baseline:", {k: round(v, 4) for k, v in m_base.items()})
-    for a, m in by_ck.items():
-        print(f"  {a:5s}:", {k: round(v, 4) for k, v in m.items()})
+    # ---- 1. rolling out-of-sample accuracy
+    pred = pd.Series(np.nan, index=d.index)
+    base = pd.Series(np.nan, index=d.index)
+    by_season = {}
+    for s in [s for s in seasons if s >= FIRST_TEST]:
+        tr, te = d[d.season < s], d[d.season == s]
+        C = choose_C(tr)
+        pred[te.index] = predict(fit(tr, C), te)
+        base[te.index] = te.status.map(tr.groupby("status").played.mean()).values
+        by_season[s] = {"C": C, **metrics(pred[te.index].values, te.played.values)}
+        print(f"  {s}: C={C}  log loss {by_season[s]['log_loss']:.4f}  AUC {by_season[s]['auc']:.4f}", flush=True)
+    t = pred.notna()
+    y, p, b = d.played[t].values, pred[t].values, base[t].values
+    st = d.status[t].values
+    accuracy = {"test_seasons": f"{FIRST_TEST}..{seasons[-1]}", "all": metrics(p, y),
+                "status_only_baseline": metrics(b, y), "by_season": by_season,
+                "by_status": {s: metrics(p[st == s], y[st == s]) for s in ["Probable", "Questionable", "Doubtful"]},
+                "by_checkpoint": {c: metrics(p[d.checkpoint[t].values == c], y[d.checkpoint[t].values == c])
+                                  for c in ["T24h", "T12h", "T6h", "T3h", "T90m", "T30m"]}}
+    bins = pd.cut(p, [0, .02, .1, .25, .4, .6, .75, .9, 1], include_lowest=True)
+    accuracy["calibration"] = [{"bin": str(k), "n": int(len(g)), "mean_p": round(float(g.p.mean()), 4),
+                                "played": round(float(g.y.mean()), 4)}
+                               for k, g in pd.DataFrame({"p": p, "y": y}).groupby(bins, observed=True)]
+    print("out of sample:", accuracy["all"], "\nstatus only: ", accuracy["status_only_baseline"])
 
-    coef = fit(st)
-    # fallback play rates for listings the model does not cover (non-health reasons), by status
-    fb = ck[(ck.in_model == 0) & ck.status.isin(["Questionable", "Probable", "Doubtful"])
-            & (ck.reason_category != "g_league")].groupby("status").played.mean().round(4).to_dict()
-    save_weights(coef, {"trained_on": sorted(st.season.unique()), "n_train": int(len(st)),
-                        "fallback_play_rate_non_health": fb,
-                        "heldout_2025_26": {"all": m_all, "questionable": m_q, "status_only_baseline": m_base,
-                                            "by_checkpoint": by_ck}})
-    print("\nweights ->", WEIGHTS)
-    print(coef.drop([c for c in coef.index if c.startswith("team_code[")]).round(3).to_string())
-
-    # career Questionable / Probable record per player through the last season in the data
-    full = pd.read_csv(path, usecols=["game_id", "person_id", "status", "reason_category", "played"],
-                       dtype={"game_id": str})
-    full = full[full.reason_category != "g_league"]
-    hl = full.reason_category.isin(HEALTH)
-    g = full.assign(q=(full.status == "Questionable") & hl, p=(full.status == "Probable") & hl).groupby(
-        ["game_id", "person_id"]).agg(q=("q", "max"), p=("p", "max"), played=("played", "max"))
-    g = g.astype(int)
-    h = pd.DataFrame({"q_listed": g.q, "q_played": g.q * g.played, "p_listed": g.p, "p_played": g.p * g.played})
-    h = h.groupby(level="person_id").sum().reset_index()
-    hp = WEIGHTS.parent / "player_history.csv"
-    h.to_csv(hp, index=False)
-    print(f"player history -> {hp}  ({len(h):,} players)")
+    # ---- 2. final model on every season
+    C = choose_C(d)
+    model = fit(d, C)
+    meta = {"name": "spline logistic regression", "C": C, "seasons": f"{seasons[0]} to {seasons[-1]}",
+            "n_train": int(len(d)), "fitted": dt.date.today().isoformat(), "sklearn": sklearn.__version__,
+            "reference": reference(d), "accuracy": accuracy}
+    save(model, meta)
+    shutil.copy(DATASET / "player_history.csv", HISTORY)
+    print(f"final model: C={C}, {len(d):,} rows -> models/")
 
 
 if __name__ == "__main__":

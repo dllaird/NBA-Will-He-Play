@@ -10,10 +10,8 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
-import sys
 import time
 from email.utils import parsedate_to_datetime
-from pathlib import Path
 
 import requests
 
@@ -200,12 +198,6 @@ def run(limit_dates: list[dt.date] | None = None) -> None:
     log.info("done; %d dates", len(dates))
 
 
+
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "pilot":
-        # one week per season
-        pil = []
-        for a, b in season_windows():
-            pil += list(daterange(a + dt.timedelta(days=40), a + dt.timedelta(days=46)))
-        run(pil)
-    else:
-        run()
+    run()

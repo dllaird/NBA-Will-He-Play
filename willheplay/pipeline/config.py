@@ -22,7 +22,8 @@ def ensure_build_dirs() -> None:
     for p in (RAW_REPORTS, RAW_NBA, INTERIM, PROCESSED, AUDIT, LOGS):
         p.mkdir(parents=True, exist_ok=True)
 
-SEASONS = ["2021-22", "2022-23", "2023-24", "2024-25", "2025-26"]
+SEASONS = ["2020-21", "2021-22", "2022-23", "2023-24", "2024-25", "2025-26"]   # downloaded and parsed
+MODEL_SEASONS = ["2021-22", "2022-23", "2023-24", "2024-25", "2025-26"]          # the dataset and model use only these
 
 REPORT_BASE_URL = "https://ak-static.cms.nba.com/referee/injury/"
 USER_AGENT = (

@@ -1,63 +1,196 @@
-"""The compact Will-He-Play model: design matrix, prediction and weight I/O.
+"""The Will-He-Play model: the chance a player listed Probable, Questionable or Doubtful plays.
 
-    logit P(play) = status * log_hours_to_tip + status * minutes_z + trend + log_streak + reason
-                  + minutes_missing + back_to_back + log_hours_on_report + q_record + p_record
-                  + prev_game + team
-
-Reference levels: status Questionable, trend Unchanged, reason injury, prev_game not_listed, team ATL.
-The same `design()` is used to fit (scripts/fit_model.py) and to score (app.py), so the two cannot drift.
+A penalised logistic regression with
+  * cubic splines on the numeric features (hours to tip, recent minutes, listing streak, hours on report,
+    Questionable record, back-to-back, no-recent-minutes flag)
+  * one-hot status, trend, reason and previous game
+  * every pairwise interaction among the above (so, e.g., the effect of hours-to-tip differs by status)
+  * a team effect
+The penalty strength C is chosen on the last 20% of the training seasons (by date). scripts/fit_model.py fits it;
+willheplay.live scores with it. prepare() builds the inputs for both, so the two cannot drift.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import OneHotEncoder, PolynomialFeatures, SplineTransformer
 
-WEIGHTS = Path(__file__).resolve().parents[1] / "models" / "will_he_play_glm.json"
+MODELS = Path(__file__).resolve().parents[1] / "models"
+MODEL_FILE = MODELS / "will_he_play.joblib"
+META_FILE = MODELS / "will_he_play.json"
+HISTORY = MODELS / "player_history.csv"
+
 TEAMS = ["ATL", "BKN", "BOS", "CHA", "CHI", "CLE", "DAL", "DEN", "DET", "GSW", "HOU", "IND", "LAC", "LAL", "MEM",
          "MIA", "MIL", "MIN", "NOP", "NYK", "OKC", "ORL", "PHI", "PHX", "POR", "SAC", "SAS", "TOR", "UTA", "WAS"]
+REASONS = {"injury": "injury", "illness": "illness", "injury_management": "injury_management", "rest": "rest",
+           "personal_reasons": "personal", "not_with_team": "personal", "health_safety_protocols": "protocols",
+           "suspension": "suspension"}                                  # anything else -> "other"
 LEVELS = {
     "status": ["Questionable", "Probable", "Doubtful"],
     "trend": ["Unchanged", "Newly listed", "Upgraded", "Downgraded"],
-    "reason": ["injury", "illness", "injury_management", "rest"],
+    "reason": ["injury", "illness", "injury_management", "rest", "personal", "protocols", "suspension", "other"],
     "prev_game": ["not_listed", "listed_played", "listed_sat"],
-    "team_code": TEAMS,
 }
-NUMERIC = ["log_hours_to_tip", "minutes_z", "log_streak", "minutes_missing", "back_to_back", "log_hours_on_report",
-           "q_record", "p_record"]
+NUMERIC = ["log_hours_to_tip", "minutes_z", "minutes_missing", "log_streak", "back_to_back", "log_hours_on_report",
+           "q_record"]
+C_GRID = [0.01, 0.03, 0.1, 0.3, 1.0]
 
 
-def design(d: pd.DataFrame) -> pd.DataFrame:
-    """Model matrix with fixed, named columns (dummy coding against the first level of each factor)."""
-    X = pd.DataFrame(index=d.index)
-    X["intercept"] = 1.0
-    dummies = {}
-    for f, lv in LEVELS.items():
-        for v in lv[1:]:
-            col = f"{f}[{v}]"
-            dummies[col] = (d[f] == v).astype(float)
-            X[col] = dummies[col]
-    for c in NUMERIC:
-        X[c] = d[c].astype(float)
-    for s in LEVELS["status"][1:]:
-        X[f"status[{s}]:log_hours_to_tip"] = dummies[f"status[{s}]"] * X.log_hours_to_tip
-        X[f"status[{s}]:minutes_z"] = dummies[f"status[{s}]"] * X.minutes_z
-    return X
+def prepare(d: pd.DataFrame) -> pd.DataFrame:
+    """Model inputs from the dataset / live feature columns."""
+    x = pd.DataFrame(index=d.index)
+    x["status"] = d.status.values
+    x["trend"] = d.trend.values
+    x["reason"] = d.reason_category.map(REASONS).fillna("other").values
+    x["prev_game"] = d.prev_game.values
+    x["log_hours_to_tip"] = np.log(np.maximum(d.hours_to_tip.astype(float), 0.5))
+    x["minutes_z"] = ((d.min_avg_last10.astype(float) - 20) / 10).fillna(0)
+    x["minutes_missing"] = d.min_avg_last10.isna().astype(float)
+    x["log_streak"] = np.log1p(d.streak.astype(float))
+    x["back_to_back"] = d.back_to_back.astype(float)
+    x["log_hours_on_report"] = np.log1p(d.hours_on_report.astype(float))
+    # Questionable record, shrunk toward 55% with the weight of 4 listings, on the logit scale
+    r = (d.q_played_before + 4 * 0.55) / (d.q_listed_before + 4)
+    x["q_record"] = np.log(r / (1 - r))
+    x["team_code"] = d.team_code.values
+    return x
 
 
-def save_weights(coef: pd.Series, extra: dict, path: Path = WEIGHTS) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"coefficients": {k: float(v) for k, v in coef.items()}, "levels": LEVELS,
-                                "numeric": NUMERIC, **extra}, indent=1))
+def make(C: float):
+    onehot = lambda levels: OneHotEncoder(categories=levels, drop="first", handle_unknown="ignore", sparse_output=False)
+    base = ColumnTransformer([
+        ("splines", SplineTransformer(n_knots=4, degree=3), NUMERIC),
+        ("factors", onehot([LEVELS[c] for c in LEVELS]), list(LEVELS)),
+        ("team", onehot([TEAMS]), ["team_code"])])
+    n_team = len(TEAMS) - 1                                         # team dummies are the last columns
+    pairs = ColumnTransformer([
+        ("pairs", PolynomialFeatures(2, interaction_only=True, include_bias=False), slice(0, -n_team)),
+        ("team", "passthrough", slice(-n_team, None))])
+    return make_pipeline(base, pairs, LogisticRegression(C=C, max_iter=5000))
 
 
-def load_weights(path: Path = WEIGHTS) -> dict:
-    return json.loads(path.read_text())
+def fit(d: pd.DataFrame, C: float):
+    return make(C).fit(prepare(d), d.played.values)
 
 
-def predict(d: pd.DataFrame, w: dict) -> np.ndarray:
-    X = design(d)
-    b = pd.Series(w["coefficients"]).reindex(X.columns).fillna(0.0)
-    return 1 / (1 + np.exp(-(X.values @ b.values)))
+def predict(model, d: pd.DataFrame) -> np.ndarray:
+    return model.predict_proba(prepare(d))[:, 1]
+
+
+def save(model, meta: dict) -> None:
+    MODELS.mkdir(parents=True, exist_ok=True)
+    joblib.dump(model, MODEL_FILE, compress=3)
+    META_FILE.write_text(json.dumps(meta, indent=1))
+
+
+_cache: dict = {}
+
+
+def load():
+    """The fitted model and its metadata (cached; reloaded when the model file changes)."""
+    m = MODEL_FILE.stat().st_mtime
+    if _cache.get("mtime") != m:
+        _cache.update(model=joblib.load(MODEL_FILE), meta=json.loads(META_FILE.read_text()), mtime=m)
+    return _cache["model"]
+
+
+def load_meta() -> dict:
+    load()
+    return _cache["meta"]
+
+
+# ------------------------------------------------------------------ explanations
+# Each factor is the set of input columns it covers. A player's factor effect is how far his chance moves (on the
+# log-odds scale) when that factor is set to the value typical of training listings with the same status.
+FACTORS = {
+    "minutes": ["min_avg_last10"], "record": ["q_listed_before", "q_played_before"],
+    "listing_run": ["streak", "prev_game"], "hours_to_tip": ["hours_to_tip"], "on_report": ["hours_on_report"],
+    "trend": ["trend"], "reason": ["reason_category"], "back_to_back": ["back_to_back"], "team": ["team_code"],
+}
+MIN_EFFECT = 0.15     # log-odds; smaller pushes are not worth mentioning
+
+
+def reference(d: pd.DataFrame) -> dict:
+    """Per status: the play rate and the typical value of every factor column in the training rows.
+    The Questionable record's reference is no history (which the model shrinks to the league-wide rate)."""
+    out = {}
+    for s, g in d.groupby("status"):
+        vals = {c: (float(g[c].median()) if g[c].dtype.kind in "fi" else str(g[c].mode().iat[0]))
+                for cols in FACTORS.values() for c in cols}
+        vals.update(q_listed_before=0, q_played_before=0)
+        out[s] = {"play_rate": round(float(g.played.mean()), 4), "values": vals}
+    return out
+
+
+def _dur(h: float) -> str:
+    return f"{round(h * 60)} minutes" if h < 1.5 else f"{h:.0f} hours"
+
+
+def _phrase(f: str, r, up: bool) -> str:
+    if f == "minutes":
+        return "no recent minutes" if pd.isna(r.min_avg_last10) else f"averages {r.min_avg_last10:.0f} minutes a game lately"
+    if f == "record":
+        return f"has played {int(r.q_played_before)} of {int(r.q_listed_before)} games when listed Questionable"
+    if f == "listing_run":
+        if r.streak <= 1:
+            return "first game on the injury report"
+        last = {"listed_played": "played through it last game", "listed_sat": "sat out last game"}.get(r.prev_game, "")
+        return f"listed {int(r.streak)} games in a row" + (f", {last}" if last else "")
+    if f == "hours_to_tip":
+        return f"still listed {_dur(r.hours_to_tip)} before tip-off"
+    if f == "on_report":
+        h = r.hours_on_report
+        if h < 0.5:
+            return "just added to the report"
+        if h < 8:
+            return f"a late addition, on the report only {_dur(h)}"
+        return "on the report since yesterday" if h >= 20 else f"on the report for {_dur(h)}"
+    if f == "trend":
+        return {"Upgraded": "upgraded today", "Downgraded": "downgraded today", "Newly listed": "newly listed today",
+                "Unchanged": "status unchanged today"}[r.trend]
+    if f == "reason":
+        return {"illness": "listed with an illness", "rest": "listed for rest", "injury": "listed with an injury",
+                "injury_management": "listed for injury management", "personal_reasons": "listed for personal reasons",
+                "not_with_team": "not with the team", "suspension": "suspended"}.get(r.reason_category, "listed for another reason")
+    if f == "back_to_back":
+        if not r.back_to_back:
+            return "not on a back-to-back"
+        return "back-to-back listings are often precautionary" if up else "second night of a back-to-back"
+    return "team usually plays through this kind of listing" if up else "team often sits players with this kind of listing"
+
+
+def explain(model, d: pd.DataFrame, ref: dict, max_factors: int = 3) -> list[str]:
+    """One short sentence per row: the typical play rate for the status, then the biggest reasons this player is
+    above or below it."""
+    lg = lambda p: np.log(np.clip(p, 1e-6, 1 - 1e-6) / (1 - np.clip(p, 1e-6, 1 - 1e-6)))
+    base = lg(predict(model, d))
+    eff = {}
+    for f, cols in FACTORS.items():
+        x = d.copy()
+        for c in cols:
+            x[c] = [ref[s]["values"][c] for s in d.status]
+        eff[f] = base - lg(predict(model, x))
+    p = predict(model, d)
+    out = []
+    for i, r in enumerate(d.itertuples(index=False)):
+        avg = ref[r.status]["play_rate"]
+        s = f"{r.status} players play {avg:.0%} of the time."
+        if abs(p[i] - avg) < 0.03:
+            out.append(s + f" About average for a {r.status} listing.")
+            continue
+        sign = 1 if p[i] > avg else -1          # explain the direction the shown number actually moved
+        reasons = sorted((f for f in FACTORS if sign * eff[f][i] >= MIN_EFFECT), key=lambda f: -sign * eff[f][i])
+        word = "Higher" if sign > 0 else "Lower"
+        if reasons:
+            s += f" {word} because: " + "; ".join(_phrase(f, r, sign > 0) for f in reasons[:max_factors]) + "."
+        else:
+            s += f" {word} than average, but no single factor stands out."
+        out.append(s)
+    return out

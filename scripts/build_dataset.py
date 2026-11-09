@@ -1,21 +1,20 @@
-"""Rebuild data/dataset/will_he_play.csv from public sources.
+"""Rebuild the model's data from public sources, from scratch.
 
-Stages (each is cached and resumable; re-running skips work already done):
-  download  NBA official injury report PDFs (ak-static.cms.nba.com) and stats.nba.com data
-            (schedule, game logs, box scores, player lists) for the seasons in config.SEASONS
+Stages (each is cached under data/build/ and resumable; re-running skips work already done):
+  download  every official injury-report PDF (ak-static.cms.nba.com) for the seasons in config.SEASONS, plus
+            schedules, game logs, box scores and player lists from stats.nba.com
   parse     extract every row of every PDF
-  build     games + box scores, then match report rows to games, teams and players
-  dataset   one row per player per injury report -> data/dataset/will_he_play.csv
+  build     games and box scores; match report rows to games, teams and players
+  dataset   built from config.MODEL_SEASONS only (2021-22 onward; 2020-21 is downloaded but not used):
+            data/dataset/will_he_play.csv     the training table (willheplay.dataset.training_table)
+            data/dataset/player_history.csv   each player's career Questionable record (used by the live board)
 
 Usage (from the repository root):
-  python scripts/build_dataset.py                       # all stages
-  python scripts/build_dataset.py --stage dataset       # just the final table from data/interim + data/processed
-  python scripts/build_dataset.py --stage dataset --source-dir <dir>
-        # build the table from another checkout's processed outputs, i.e. a directory containing
-        # processed/listings.parquet, interim/games_base.parquet and interim/box_players.parquet
+  python scripts/build_dataset.py                    # all stages
+  python scripts/build_dataset.py --stage dataset    # one stage
 
-A full download is large (tens of thousands of PDFs, ~6,000 box scores) and is rate limited to about
-one request per second per host, so it takes days on the first run.
+The first full download is large (~30,000 PDFs and ~7,000 box scores) and rate limited to about one request
+per second per host, so it takes about a day.
 """
 from __future__ import annotations
 
@@ -26,14 +25,18 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from willheplay.pipeline.config import DATASET, INTERIM, PROCESSED, ensure_build_dirs  # noqa: E402
+from willheplay.dataset import HEALTH, features, training_table  # noqa: E402
+from willheplay.pipeline.config import DATASET, INTERIM, MODEL_SEASONS, PROCESSED, ensure_build_dirs  # noqa: E402
+
+LISTING_COLS = ["report_id", "report_published_et", "game_id", "season", "game_date", "team_code", "player_name_raw",
+                "person_id", "status", "reason_raw", "reason_category", "team_not_yet_submitted", "minutes_to_tip"]
 
 
 def stage_download() -> None:
     from willheplay.pipeline import download_reports, nba_data
     nba_data.download_season_level()
     download_reports.run()
-    nba_data.download_game_level(optional=False)
+    nba_data.download_game_level()
 
 
 def stage_parse() -> None:
@@ -45,47 +48,44 @@ def stage_build() -> None:
     from willheplay.pipeline import build_nba
     from willheplay.pipeline.listings import build_listings
     build_nba.run()
-    li, _ = build_listings()
-    keep = ["report_id", "report_published_et", "hourly_equivalent", "game_id", "season", "game_date_iso", "team_code",
-            "player_name_raw", "person_id", "status", "reason_raw", "reason_category", "team_not_yet_submitted",
-            "minutes_to_tip"]
-    li[keep].rename(columns={"game_date_iso": "game_date"}).to_parquet(PROCESSED / "listings.parquet", index=False)
+    li = build_listings().drop(columns="game_date").rename(columns={"game_date_iso": "game_date"})  # ISO, not the PDF's
+    li[LISTING_COLS].to_parquet(PROCESSED / "listings.parquet", index=False)
 
 
-def stage_dataset(source_dir: Path | None) -> Path:
-    from willheplay.dataset import build
-    base_p = (source_dir / "processed") if source_dir else PROCESSED
-    base_i = (source_dir / "interim") if source_dir else INTERIM
-    cols = ["report_id", "report_published_et", "hourly_equivalent", "game_id", "season", "game_date", "team_code",
-            "player_name_raw", "person_id", "status", "reason_raw", "reason_category", "team_not_yet_submitted",
-            "minutes_to_tip"]
-    li = pd.read_parquet(base_p / "listings.parquet", columns=cols)
-    games = pd.read_parquet(base_i / "games_base.parquet")
-    box = pd.read_parquet(base_i / "box_players.parquet")
-    out = build(li, games, box)
+def player_history(rows: pd.DataFrame) -> pd.DataFrame:
+    """Per player: games listed Questionable for a health reason, and how many of those he played."""
+    r = rows[rows.reason_category != "g_league"]
+    g = r.assign(q=(r.status == "Questionable") & r.reason_category.isin(HEALTH)).groupby(
+        ["game_id", "person_id"]).agg(q=("q", "max"), played=("played", "max")).astype(int)
+    return pd.DataFrame({"q_listed": g.q, "q_played": g.q * g.played}).groupby(level="person_id").sum().reset_index()
+
+
+def stage_dataset() -> None:
+    # only MODEL_SEASONS: earlier downloaded seasons feed neither the training rows nor any player-history feature
+    li = pd.read_parquet(PROCESSED / "listings.parquet")
+    games = pd.read_parquet(INTERIM / "games_base.parquet")
+    box = pd.read_parquet(INTERIM / "box_players.parquet")
+    li = li[li.season.isin(MODEL_SEASONS)]
+    games = games[games.season.isin(MODEL_SEASONS)]
+    box = box[box.game_id.isin(set(games.game_id))]
+    rows = features(li, games, box)
     DATASET.mkdir(parents=True, exist_ok=True)
-    path = DATASET / "will_he_play.csv"
-    out.to_csv(path, index=False)
-    print(f"wrote {path}  rows={len(out):,}  in_model={int(out.in_model.sum()):,}  "
-          f"checkpoint rows={int(out.filter(like='at_T').max(axis=1).sum()):,}")
-    return path
+    tt = training_table(rows)
+    tt.to_csv(DATASET / "will_he_play.csv", index=False)
+    player_history(rows).to_csv(DATASET / "player_history.csv", index=False)
+    print(f"listing rows {len(rows):,} -> training rows {len(tt):,} "
+          f"({tt.game_id.nunique():,} games, seasons {tt.season.min()}..{tt.season.max()})")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage", choices=["download", "parse", "build", "dataset", "all"], default="all")
-    ap.add_argument("--source-dir", type=Path, help="data directory of an existing build (for --stage dataset)")
     a = ap.parse_args()
-    if a.stage in ("download", "parse", "build", "all"):
-        ensure_build_dirs()                       # intermediate files live in data/build/ (gitignored)
-    if a.stage in ("download", "all"):
-        stage_download()
-    if a.stage in ("parse", "all"):
-        stage_parse()
-    if a.stage in ("build", "all"):
-        stage_build()
-    if a.stage in ("dataset", "all"):
-        stage_dataset(a.source_dir)
+    ensure_build_dirs()
+    for name, fn in [("download", stage_download), ("parse", stage_parse), ("build", stage_build),
+                     ("dataset", stage_dataset)]:
+        if a.stage in (name, "all"):
+            fn()
 
 
 if __name__ == "__main__":

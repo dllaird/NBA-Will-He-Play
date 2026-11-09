@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ProcessPoolExecutor
-from pathlib import Path
+from concurrent.futures.process import BrokenProcessPool
 
 import pandas as pd
 
@@ -49,11 +49,17 @@ def run(workers: int = 16) -> tuple[pd.DataFrame, pd.DataFrame]:
     log_df = pd.read_csv(INTERIM / "reports_log.csv", dtype=str)
     ok = log_df[log_df.http_status == "200"].drop_duplicates("filename", keep="last")
     tasks = list(zip(ok.filename, ok.sha256))
-    log.info("parsing %d PDFs", len(tasks))
-    with ProcessPoolExecutor(max_workers=workers) as ex:
-        for i, _ in enumerate(ex.map(_one, tasks, chunksize=8)):
-            if i % 2000 == 0:
-                log.info("parsed %d/%d", i, len(tasks))
+    todo = [t for t in tasks if not (PARSED / f"{t[1]}_v{PARSER_VERSION}.json").exists()]
+    log.info("%d PDFs, %d not parsed yet", len(tasks), len(todo))
+    try:
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            for i, _ in enumerate(ex.map(_one, todo, chunksize=8)):
+                if i % 2000 == 0:
+                    log.info("parsed %d/%d", i, len(todo))
+    except BrokenProcessPool:  # a worker died (seen on locked-down Windows machines): finish in this process
+        log.warning("process pool failed; parsing the rest one at a time")
+        for t in todo:
+            _one(t)
     frames, metas = [], []
     for fn, sha in tasks:
         d = pd.read_parquet(PARSED / f"{sha}_v{PARSER_VERSION}.parquet")
