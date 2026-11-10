@@ -1,9 +1,10 @@
 {
- "name": "spline logistic regression",
- "C": 0.1,
+ "model": "glm",
+ "name": "logistic regression (GLM)",
+ "C": 1.0,
  "seasons": "2021-22 to 2025-26",
  "n_train": 67708,
- "fitted": "2026-11-09",
+ "fitted": "2026-11-10",
  "sklearn": "1.9.1",
  "reference": {
   "Doubtful": {
@@ -59,11 +60,11 @@
   "test_seasons": "2022-23..2025-26",
   "all": {
    "n": 55611,
-   "log_loss": 0.5014,
-   "brier": 0.1699,
-   "auc": 0.8154,
+   "log_loss": 0.5072,
+   "brier": 0.1727,
+   "auc": 0.808,
    "played_rate": 0.5792,
-   "mean_p": 0.5753
+   "mean_p": 0.5759
   },
   "status_only_baseline": {
    "n": 55611,
@@ -75,166 +76,166 @@
   },
   "by_season": {
    "2022-23": {
-    "C": 0.03,
+    "C": 0.3,
     "n": 13983,
-    "log_loss": 0.5302,
-    "brier": 0.1804,
-    "auc": 0.7954,
+    "log_loss": 0.5359,
+    "brier": 0.1834,
+    "auc": 0.7899,
     "played_rate": 0.5628,
-    "mean_p": 0.5866
+    "mean_p": 0.5902
    },
    "2023-24": {
-    "C": 0.03,
+    "C": 0.1,
     "n": 14200,
-    "log_loss": 0.4921,
-    "brier": 0.1656,
-    "auc": 0.8238,
+    "log_loss": 0.4957,
+    "brier": 0.1676,
+    "auc": 0.8171,
     "played_rate": 0.5973,
-    "mean_p": 0.5668
+    "mean_p": 0.5697
    },
    "2024-25": {
-    "C": 0.1,
+    "C": 1.0,
     "n": 15294,
-    "log_loss": 0.4937,
-    "brier": 0.1675,
-    "auc": 0.8216,
+    "log_loss": 0.5005,
+    "brier": 0.1705,
+    "auc": 0.814,
     "played_rate": 0.575,
-    "mean_p": 0.582
+    "mean_p": 0.5816
    },
    "2025-26": {
-    "C": 0.1,
+    "C": 1.0,
     "n": 12134,
-    "log_loss": 0.4886,
-    "brier": 0.1658,
-    "auc": 0.8238,
+    "log_loss": 0.4957,
+    "brier": 0.1689,
+    "auc": 0.8174,
     "played_rate": 0.5822,
-    "mean_p": 0.5637
+    "mean_p": 0.5595
    }
   },
   "by_status": {
    "Probable": {
     "n": 13940,
-    "log_loss": 0.2622,
-    "brier": 0.0732,
-    "auc": 0.7654,
+    "log_loss": 0.2643,
+    "brier": 0.0743,
+    "auc": 0.7615,
     "played_rate": 0.9095,
-    "mean_p": 0.9067
+    "mean_p": 0.9052
    },
    "Questionable": {
     "n": 36612,
-    "log_loss": 0.6435,
-    "brier": 0.2264,
-    "auc": 0.6718,
+    "log_loss": 0.6517,
+    "brier": 0.2303,
+    "auc": 0.6569,
     "played_rate": 0.5297,
-    "mean_p": 0.5215
+    "mean_p": 0.5237
    },
    "Doubtful": {
     "n": 5059,
-    "log_loss": 0.1315,
-    "brier": 0.0273,
-    "auc": 0.5975,
+    "log_loss": 0.1302,
+    "brier": 0.027,
+    "auc": 0.5665,
     "played_rate": 0.0269,
-    "mean_p": 0.0511
+    "mean_p": 0.0457
    }
   },
   "by_checkpoint": {
    "T24h": {
     "n": 8566,
-    "log_loss": 0.5355,
-    "brier": 0.1825,
-    "auc": 0.784,
+    "log_loss": 0.5434,
+    "brier": 0.1863,
+    "auc": 0.7769,
     "played_rate": 0.5789,
-    "mean_p": 0.5718
+    "mean_p": 0.5525
    },
    "T12h": {
     "n": 9651,
-    "log_loss": 0.5344,
-    "brier": 0.1821,
-    "auc": 0.7859,
+    "log_loss": 0.5385,
+    "brier": 0.1841,
+    "auc": 0.7809,
     "played_rate": 0.5772,
-    "mean_p": 0.5727
+    "mean_p": 0.5832
    },
    "T6h": {
     "n": 10027,
-    "log_loss": 0.5007,
-    "brier": 0.1697,
-    "auc": 0.8168,
+    "log_loss": 0.5044,
+    "brier": 0.1716,
+    "auc": 0.8122,
     "played_rate": 0.5729,
-    "mean_p": 0.5719
+    "mean_p": 0.5813
    },
    "T3h": {
     "n": 11146,
-    "log_loss": 0.4835,
-    "brier": 0.1635,
-    "auc": 0.8312,
+    "log_loss": 0.4902,
+    "brier": 0.1667,
+    "auc": 0.8233,
     "played_rate": 0.5726,
-    "mean_p": 0.5665
+    "mean_p": 0.5784
    },
    "T90m": {
     "n": 10537,
-    "log_loss": 0.4771,
-    "brier": 0.1611,
-    "auc": 0.8351,
+    "log_loss": 0.4834,
+    "brier": 0.1641,
+    "auc": 0.8273,
     "played_rate": 0.5802,
-    "mean_p": 0.5775
+    "mean_p": 0.5755
    },
    "T30m": {
     "n": 5684,
-    "log_loss": 0.4749,
-    "brier": 0.1592,
-    "auc": 0.834,
+    "log_loss": 0.4817,
+    "brier": 0.1624,
+    "auc": 0.8274,
     "played_rate": 0.6049,
-    "mean_p": 0.6038
+    "mean_p": 0.585
    }
   },
   "calibration": [
    {
     "bin": "(-0.001, 0.02]",
-    "n": 651,
-    "mean_p": 0.0139,
-    "played": 0.0246
+    "n": 846,
+    "mean_p": 0.0134,
+    "played": 0.0177
    },
    {
     "bin": "(0.02, 0.1]",
-    "n": 4043,
-    "mean_p": 0.0498,
-    "played": 0.0267
+    "n": 4026,
+    "mean_p": 0.0486,
+    "played": 0.0281
    },
    {
     "bin": "(0.1, 0.25]",
-    "n": 1909,
-    "mean_p": 0.1863,
-    "played": 0.1776
+    "n": 1415,
+    "mean_p": 0.1945,
+    "played": 0.2106
    },
    {
     "bin": "(0.25, 0.4]",
-    "n": 6904,
-    "mean_p": 0.3371,
-    "played": 0.3579
+    "n": 6997,
+    "mean_p": 0.3397,
+    "played": 0.3752
    },
    {
     "bin": "(0.4, 0.6]",
-    "n": 16733,
-    "mean_p": 0.5028,
-    "played": 0.5072
+    "n": 17201,
+    "mean_p": 0.5025,
+    "played": 0.5047
    },
    {
     "bin": "(0.6, 0.75]",
-    "n": 9218,
-    "mean_p": 0.6637,
-    "played": 0.6641
+    "n": 9477,
+    "mean_p": 0.6665,
+    "played": 0.6584
    },
    {
     "bin": "(0.75, 0.9]",
-    "n": 6457,
-    "mean_p": 0.8313,
-    "played": 0.8334
+    "n": 5830,
+    "mean_p": 0.8279,
+    "played": 0.8343
    },
    {
     "bin": "(0.9, 1.0]",
-    "n": 9696,
-    "mean_p": 0.9488,
-    "played": 0.9575
+    "n": 9819,
+    "mean_p": 0.9552,
+    "played": 0.9544
    }
   ]
  }

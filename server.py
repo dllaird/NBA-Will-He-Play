@@ -1,6 +1,7 @@
 """Will He Play? - local web app.
 
-    python server.py            then open http://127.0.0.1:8501
+    python server.py                 then open http://127.0.0.1:8501
+    python server.py --model glm     score with another model (see willheplay/model.py)
 
 Serves the React page (built into web/dist by `npm install && npm run build`) and the board as JSON (/api/board). A background thread keeps the board current:
 the NBA publishes an injury report every 15 minutes, and at each slot the thread checks once a second until the
@@ -18,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from willheplay import model
 from willheplay.live import ET, read_board, read_status, today_et, update, wait_for_report
 
 WEB = Path(__file__).resolve().parent / "web" / "dist"
@@ -82,13 +84,15 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8501)
+    ap.add_argument("--model", choices=list(model.ARCHS), default=model.DEFAULT, help="which fitted model scores the board")
     ap.add_argument("--no-update", action="store_true", help="serve the last saved board without fetching")
     a = ap.parse_args()
+    model.use(a.model)
     if not a.no_update:
         threading.Thread(target=updater, daemon=True, name="will-he-play-updater").start()
     if not (WEB / "index.html").is_file():
         print("web/dist is missing: run `npm install && npm run build` first (or `npm run dev` for live editing)")
-    print(f"Will He Play? -> http://127.0.0.1:{a.port}")
+    print(f"Will He Play? ({a.model} model) -> http://127.0.0.1:{a.port}")
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
 
 

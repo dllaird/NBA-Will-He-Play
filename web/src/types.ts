@@ -12,7 +12,11 @@ export interface Player {
   why: string | null
   result: "played" | "dnp" | null
   minutes: number | null
+  /** chance and explanation from every fitted model, keyed by model name */
+  models?: Record<string, { p_play: number | null; why: string | null }>
 }
+
+export interface ModelInfo { name: string; label: string; log_loss: number | null; auc: number | null }
 
 export interface Team {
   side: "away" | "home"
@@ -34,6 +38,6 @@ export interface Game {
 
 export interface BoardResponse {
   today: string
-  board: { date: string; latest_report_et?: string; updated_et?: string; games: Game[] }
+  board: { date: string; default_model?: string; models?: ModelInfo[]; latest_report_et?: string; updated_et?: string; games: Game[] }
   status: { running?: boolean; ok?: boolean; finished?: string; error?: string }
 }

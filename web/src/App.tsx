@@ -3,12 +3,13 @@ import { useEffect, useMemo, useState } from "react"
 import { Search } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { GameCard } from "@/components/board"
 import { ListView } from "@/components/list-view"
-import type { BoardResponse, Game } from "@/types"
+import type { BoardResponse, Game, ModelInfo } from "@/types"
 
 const POLL_MS = 5000   // the server rescores as soon as each 15-minute report is published; this just picks it up
 const clock = (iso?: string) => iso ? new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""
@@ -29,6 +30,30 @@ function ReportStatus({ data }: { data: BoardResponse | null }) {
   )
 }
 
+const modelName = (n: string) => n.length <= 3 ? n.toUpperCase() : n[0].toUpperCase() + n.slice(1)   // glm -> GLM
+
+/** Dropdown of the fitted models; switching it re-reads every player's chance from that model. */
+function ModelPicker({ models, value, onChange }: { models: ModelInfo[]; value: string; onChange: (m: string) => void }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-xs text-muted-foreground">Model</span>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger aria-label="Model" className="h-10 min-w-40 rounded-lg border-border bg-card font-mono text-[13px]">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent className="rounded-lg border-border bg-popover font-mono">
+          {models.map(m => (
+            <SelectItem key={m.name} value={m.name} className="font-mono text-[13px]">
+              <span>{modelName(m.name)}</span>
+              {m.auc != null && <span className="ml-2 text-xs text-muted-foreground">AUC {m.auc.toFixed(3)} · log loss {m.log_loss?.toFixed(3)}</span>}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  )
+}
+
 function StatCard({ label, value, className }: { label: string; value: number; className?: string }) {
   return (
     <div className="rounded-lg border border-border bg-card px-4 py-3">
@@ -45,6 +70,12 @@ export default function App() {
   const [view, setView] = useState(() => { try { return localStorage.getItem("tab") || "list" } catch { return "list" } })
   useEffect(() => { try { localStorage.setItem("tab", view) } catch { /* private mode */ } }, [view])
 
+  const [picked, setPicked] = useState(() => { try { return localStorage.getItem("model") || "" } catch { return "" } })
+  useEffect(() => { try { if (picked) localStorage.setItem("model", picked) } catch { /* private mode */ } }, [picked])
+  const models = data?.board.models ?? []
+  // the picked model if this board has it, else the server's default
+  const model = models.some(m => m.name === picked) ? picked : (data?.board.default_model ?? models[0]?.name ?? "")
+
   useEffect(() => {
     let stop = false
     const load = () => fetch("/api/board").then(r => r.json()).then((d: BoardResponse) => { if (!stop) setData(d) }).catch(() => {})
@@ -55,15 +86,21 @@ export default function App() {
 
   const games: Game[] = useMemo(() => {
     if (!data) return []
+    // show the selected model's chance and explanation
+    const scored = data.board.games.map(g => ({
+      ...g, teams: g.teams.map(t => ({
+        ...t, players: t.players.map(pl => pl.models?.[model] ? { ...pl, ...pl.models[model] } : pl),
+      })) as Game["teams"],
+    }))
     const q = query.trim().toLowerCase()
-    if (!q) return data.board.games
-    return data.board.games.map(g => ({
+    if (!q) return scored
+    return scored.map(g => ({
       ...g, teams: g.teams.map(t => ({
         ...t, players: t.players.filter(pl => pl.name.toLowerCase().includes(q) || t.name.toLowerCase().includes(q)
           || t.code.toLowerCase() === q),
       })) as Game["teams"],
     })).filter(g => g.teams.some(t => t.players.length))
-  }, [data, query])
+  }, [data, query, model])
 
   const stats = useMemo(() => {
     const all = (data?.board.games ?? []).flatMap(g => g.teams.flatMap(t => t.players))
@@ -116,12 +153,15 @@ export default function App() {
           </section>
 
           {/* search */}
-          <label className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 focus-within:border-ring sm:max-w-md">
-            <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <Input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search player or team"
-              aria-label="Search player or team"
-              className="h-10 border-0 bg-transparent px-1 font-mono text-[13px] shadow-none placeholder:text-muted-foreground/60 focus-visible:ring-0 dark:bg-transparent" />
-          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 focus-within:border-ring min-w-0 flex-1 basis-56 sm:max-w-md">
+              <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              <Input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search player or team"
+                aria-label="Search player or team"
+                className="h-10 border-0 bg-transparent px-1 font-mono text-[13px] shadow-none placeholder:text-muted-foreground/60 focus-visible:ring-0 dark:bg-transparent" />
+            </label>
+            {models.length > 1 && <div className="ml-auto"><ModelPicker models={models} value={model} onChange={setPicked} /></div>}
+          </div>
 
           {/* board */}
           {!data ? (

@@ -29,7 +29,7 @@ import pandas as pd
 import requests
 
 from .dataset import MODEL_STATUSES, features
-from .model import HISTORY, explain, load, load_meta, predict
+from .model import ARCHS, HISTORY, available, current, explain, load, load_meta, predict
 from .pipeline.config import DATA, REPORT_BASE_URL, USER_AGENT
 from .pipeline.download_reports import quarter_name
 from .pipeline.listings import TEAM_NAMES, _k, classify_reason, name_key, name_key_compact
@@ -287,7 +287,11 @@ def build_board(date: str, fetch: bool = True, refresh_stats: bool = True) -> di
     prev = prior_season(season)
     games = _schedule(season, refresh=refresh_stats or not (LIVE / "nba" / f"schedule_{season}.json").exists())
     day_games = games[games.game_date == date].sort_values(["tip_time_utc", "game_id"])
-    board = {"date": date, "latest_report_et": None, "games": []}
+    names = available()
+    board = {"date": date, "default_model": current(), "latest_report_et": None, "games": [],
+             "models": [{"name": n, "label": ARCHS[n][0],
+                         **{k: load_meta(n).get("accuracy", {}).get("all", {}).get(k) for k in ("log_loss", "auc")}}
+                        for n in names]}
     pl, tl = _gamelogs(season, refresh=refresh_stats)
     pl0, tl0 = _gamelogs(prev, refresh=False)
     cap, cap0 = _players(season, refresh=refresh_stats), _players(prev, refresh=False)
@@ -334,7 +338,9 @@ def build_board(date: str, fetch: bool = True, refresh_stats: bool = True) -> di
                 "side": side, "code": code, "team_id": int(getattr(g, f"{side}_id")),
                 "name": getattr(g, f"{side}_name"),
                 "score": None if state == "scheduled" else getattr(g, f"{side}_score"),
-                "players": [] if tp.empty else tp.drop(columns=["game_id", "team_code"]).to_dict("records")})
+                "players": [] if tp.empty else [{k: None if isinstance(v, float) and np.isnan(v) else v for k, v in r.items()}
+                                                for r in tp.drop(columns=["game_id", "team_code"]).to_dict("records")]})
+                # (pandas stores a missing string as NaN, which is not valid JSON, so blanks become null)
         board["games"].append(game)
     return board
 
@@ -367,12 +373,19 @@ def _score_day(rows: pd.DataFrame, date: str, pl: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
     last = last.reset_index(drop=True)
     scored = last.status.isin(MODEL_STATUSES)
-    last["p_play"] = np.nan
-    last["why"] = None
-    if scored.any():
-        model = load()
-        last.loc[scored, "p_play"] = predict(model, last[scored])
-        last.loc[scored, "why"] = explain(model, last[scored], load_meta()["reference"])
+    # every fitted model scores every player, so the page can switch between them; p_play / why are the default's
+    per_model = {}
+    for name in available():
+        p, why = pd.Series(np.nan, index=last.index), pd.Series(None, index=last.index, dtype=object)
+        if scored.any():
+            model = load(name)
+            p[scored] = predict(model, last[scored])
+            why[scored] = explain(model, last[scored], load_meta(name)["reference"])
+        per_model[name] = (p, why)
+    last["p_play"], last["why"] = per_model.get(current(), (pd.Series(np.nan, index=last.index), None))
+    last["models"] = [{n: {"p_play": None if not s or pd.isna(p[i]) else round(float(p[i]), 4),
+                           "why": why[i] if s and isinstance(why[i], str) else None}
+                       for n, (p, why) in per_model.items()} for i, s in zip(last.index, scored)]
     box = _box(pl)
     mins = dict(zip(zip(box.game_id, box.person_id.astype(int)), box.seconds / 60))
     last["minutes"] = [mins.get((g, int(p))) for g, p in zip(last.game_id, last.person_id)]
@@ -381,7 +394,7 @@ def _score_day(rows: pd.DataFrame, date: str, pl: pd.DataFrame) -> pd.DataFrame:
         "game_id": last.game_id, "team_code": last.team_code, "person_id": last.person_id.astype(int),
         "name": last.player_name.map(_display_name), "status": last.status, "path": last.path,
         "upgraded": ~scored, "reason": last.reason_raw.map(_reason_text),
-        "p_play": last.p_play.round(4).astype(object).where(scored, None), "why": last.why,
+        "p_play": last.p_play.round(4).astype(object).where(scored, None), "why": last.why, "models": last.models,
         "result": last.result, "minutes": last.minutes.astype(object).where(last.minutes.notna(), None)})
     order = {"Questionable": 0, "Doubtful": 1, "Probable": 2}
     out = out.assign(_o=last.status.map(order).fillna(3), _p=-last.p_play.fillna(-1)).sort_values(

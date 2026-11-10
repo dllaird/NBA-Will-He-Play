@@ -1,13 +1,18 @@
-"""The Will-He-Play model: the chance a player listed Probable, Questionable or Doubtful plays.
+"""The Will-He-Play models: the chance a player listed Probable, Questionable or Doubtful plays.
 
-A penalised logistic regression with
-  * cubic splines on the numeric features (hours to tip, recent minutes, listing streak, hours on report,
-    Questionable record, back-to-back, no-recent-minutes flag)
-  * one-hot status, trend, reason and previous game
-  * every pairwise interaction among the above (so, e.g., the effect of hours-to-tip differs by status)
-  * a team effect
-The penalty strength C is chosen on the last 20% of the training seasons (by date). scripts/fit_model.py fits it;
-willheplay.live scores with it. prepare() builds the inputs for both, so the two cannot drift.
+Every model is a penalised logistic regression on the same inputs (prepare()); they differ in how flexible it is.
+Pick one with `server.py --model <name>` / `scripts/fit_model.py --model <name>`; ARCHS lists them.
+
+  spline (default)  cubic splines on the numeric features (hours to tip, recent minutes, listing streak, hours on
+                    report, Questionable record, back-to-back, no-recent-minutes flag); one-hot status, trend,
+                    reason and previous game; every pairwise interaction among those; a team effect.
+  glm               the original compact model: every input enters linearly (numeric features on the log / z
+                    scale prepare() gives them), plus status x hours-to-tip and status x recent-minutes, and a
+                    team effect.
+
+The penalty strength C is chosen on the last 20% of the training seasons (by date). scripts/fit_model.py fits a
+model; willheplay.live scores with the one selected by use(). prepare() builds the inputs for both, so fitting and
+scoring cannot drift, and explain() works for any model because it only calls predict().
 """
 from __future__ import annotations
 
@@ -20,12 +25,31 @@ import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import OneHotEncoder, PolynomialFeatures, SplineTransformer
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, PolynomialFeatures, SplineTransformer
 
 MODELS = Path(__file__).resolve().parents[1] / "models"
-MODEL_FILE = MODELS / "will_he_play.joblib"
-META_FILE = MODELS / "will_he_play.json"
 HISTORY = MODELS / "player_history.csv"
+DEFAULT = "spline"
+_current = {"name": DEFAULT}
+
+
+def use(name: str) -> None:
+    """Select the model live scoring uses (models/<name>.joblib)."""
+    if name not in ARCHS:
+        raise ValueError(f"unknown model {name!r}; choose from {', '.join(ARCHS)}")
+    _current["name"] = name
+
+
+def current() -> str:
+    return _current["name"]
+
+
+def model_file(name: str) -> Path:
+    return MODELS / f"{name}.joblib"
+
+
+def meta_file(name: str) -> Path:
+    return MODELS / f"{name}.json"
 
 TEAMS = ["ATL", "BKN", "BOS", "CHA", "CHI", "CLE", "DAL", "DEN", "DET", "GSW", "HOU", "IND", "LAC", "LAL", "MEM",
          "MIA", "MIL", "MIN", "NOP", "NYK", "OKC", "ORL", "PHI", "PHX", "POR", "SAC", "SAS", "TOR", "UTA", "WAS"]
@@ -63,8 +87,31 @@ def prepare(d: pd.DataFrame) -> pd.DataFrame:
     return x
 
 
-def make(C: float):
-    onehot = lambda levels: OneHotEncoder(categories=levels, drop="first", handle_unknown="ignore", sparse_output=False)
+def _onehot(levels):
+    return OneHotEncoder(categories=levels, drop="first", handle_unknown="ignore", sparse_output=False)
+
+
+def _glm_design(x: pd.DataFrame) -> np.ndarray:
+    """GLM columns: status / trend / reason / previous-game / team dummies, the numeric features as they are, and
+    status x log_hours_to_tip and status x minutes_z (so how fast the chance moves toward tip depends on status)."""
+    cols = {}
+    for f, levels in {**LEVELS, "team_code": TEAMS}.items():
+        for v in levels[1:]:
+            cols[f"{f}[{v}]"] = (x[f] == v).astype(float).values
+    for c in NUMERIC:
+        cols[c] = x[c].astype(float).values
+    for s in LEVELS["status"][1:]:
+        cols[f"status[{s}]:log_hours_to_tip"] = cols[f"status[{s}]"] * cols["log_hours_to_tip"]
+        cols[f"status[{s}]:minutes_z"] = cols[f"status[{s}]"] * cols["minutes_z"]
+    return np.column_stack(list(cols.values()))
+
+
+def make_glm(C: float):
+    return make_pipeline(FunctionTransformer(_glm_design), LogisticRegression(C=C, max_iter=5000))
+
+
+def make_spline(C: float):
+    onehot = _onehot
     base = ColumnTransformer([
         ("splines", SplineTransformer(n_knots=4, degree=3), NUMERIC),
         ("factors", onehot([LEVELS[c] for c in LEVELS]), list(LEVELS)),
@@ -76,34 +123,50 @@ def make(C: float):
     return make_pipeline(base, pairs, LogisticRegression(C=C, max_iter=5000))
 
 
-def fit(d: pd.DataFrame, C: float):
-    return make(C).fit(prepare(d), d.played.values)
+ARCHS = {
+    "spline": ("spline logistic regression", make_spline),
+    "glm": ("logistic regression (GLM)", make_glm),
+}
+
+
+def fit(d: pd.DataFrame, C: float, name: str = DEFAULT):
+    return ARCHS[name][1](C).fit(prepare(d), d.played.values)
 
 
 def predict(model, d: pd.DataFrame) -> np.ndarray:
     return model.predict_proba(prepare(d))[:, 1]
 
 
-def save(model, meta: dict) -> None:
+def save(model, meta: dict, name: str = DEFAULT) -> None:
     MODELS.mkdir(parents=True, exist_ok=True)
-    joblib.dump(model, MODEL_FILE, compress=3)
-    META_FILE.write_text(json.dumps(meta, indent=1))
+    joblib.dump(model, model_file(name), compress=3)
+    meta_file(name).write_text(json.dumps(meta, indent=1))
 
 
 _cache: dict = {}
 
 
-def load():
-    """The fitted model and its metadata (cached; reloaded when the model file changes)."""
-    m = MODEL_FILE.stat().st_mtime
-    if _cache.get("mtime") != m:
-        _cache.update(model=joblib.load(MODEL_FILE), meta=json.loads(META_FILE.read_text()), mtime=m)
-    return _cache["model"]
+def available() -> list[str]:
+    """Models that have been fitted (models/<name>.joblib exists), in ARCHS order."""
+    return [n for n in ARCHS if model_file(n).exists()]
 
 
-def load_meta() -> dict:
-    load()
-    return _cache["meta"]
+def load(name: str | None = None):
+    """A fitted model (default: the selected one), cached and reloaded when its file changes."""
+    name = name or current()
+    f = model_file(name)
+    if not f.exists():
+        raise FileNotFoundError(f"{f} is missing: run `python scripts/fit_model.py --model {name}`")
+    mtime = f.stat().st_mtime
+    if _cache.get(name, {}).get("mtime") != mtime:
+        _cache[name] = {"model": joblib.load(f), "meta": json.loads(meta_file(name).read_text()), "mtime": mtime}
+    return _cache[name]["model"]
+
+
+def load_meta(name: str | None = None) -> dict:
+    name = name or current()
+    load(name)
+    return _cache[name]["meta"]
 
 
 # ------------------------------------------------------------------ explanations
