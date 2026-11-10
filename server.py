@@ -2,7 +2,7 @@
 
     python server.py            then open http://127.0.0.1:8501
 
-Serves the React page in web/ and the board as JSON (/api/board). A background thread keeps the board current:
+Serves the React page (built into web/dist by `npm install && npm run build`) and the board as JSON (/api/board). A background thread keeps the board current:
 the NBA publishes an injury report every 15 minutes, and at each slot the thread checks once a second until the
 new report appears, then rescores (see updater()). The page picks up a new board within a few seconds.
 """
@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 from willheplay.live import ET, read_board, read_status, today_et, update, wait_for_report
 
-WEB = Path(__file__).resolve().parent / "web"
+WEB = Path(__file__).resolve().parent / "web" / "dist"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}  # Windows' registry can map .js to text/plain
 
@@ -86,6 +86,8 @@ def main() -> None:
     a = ap.parse_args()
     if not a.no_update:
         threading.Thread(target=updater, daemon=True, name="will-he-play-updater").start()
+    if not (WEB / "index.html").is_file():
+        print("web/dist is missing: run `npm install && npm run build` first (or `npm run dev` for live editing)")
     print(f"Will He Play? -> http://127.0.0.1:{a.port}")
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
 
