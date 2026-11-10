@@ -1,0 +1,218 @@
+{
+ "model": "status",
+ "name": "status only (historical play rate)",
+ "C": null,
+ "seasons": "2021-22 to 2025-26",
+ "n_train": 67708,
+ "fitted": "2026-11-10",
+ "sklearn": "1.9.1",
+ "reference": {
+  "Doubtful": {
+   "play_rate": 0.0289,
+   "values": {
+    "min_avg_last10": 25.965,
+    "q_listed_before": 0,
+    "q_played_before": 0,
+    "streak": 3.0,
+    "prev_game": "listed_sat",
+    "hours_to_tip": 6.2483,
+    "hours_on_report": 16.9997,
+    "trend": "Unchanged",
+    "reason_category": "injury",
+    "back_to_back": 0.0,
+    "team_code": "MEM"
+   }
+  },
+  "Probable": {
+   "play_rate": 0.9106,
+   "values": {
+    "min_avg_last10": 28.7833,
+    "q_listed_before": 0,
+    "q_played_before": 0,
+    "streak": 3.0,
+    "prev_game": "listed_played",
+    "hours_to_tip": 3.9994,
+    "hours_on_report": 19.0,
+    "trend": "Unchanged",
+    "reason_category": "injury",
+    "back_to_back": 0.0,
+    "team_code": "LAL"
+   }
+  },
+  "Questionable": {
+   "play_rate": 0.5274,
+   "values": {
+    "min_avg_last10": 26.8492,
+    "q_listed_before": 0,
+    "q_played_before": 0,
+    "streak": 2.0,
+    "prev_game": "listed_sat",
+    "hours_to_tip": 6.2486,
+    "hours_on_report": 16.0,
+    "trend": "Unchanged",
+    "reason_category": "injury",
+    "back_to_back": 0.0,
+    "team_code": "IND"
+   }
+  }
+ },
+ "accuracy": {
+  "test_seasons": "2022-23..2025-26",
+  "all": {
+   "n": 55611,
+   "log_loss": 0.5435,
+   "brier": 0.1873,
+   "auc": 0.7237,
+   "played_rate": 0.5792,
+   "mean_p": 0.5726
+  },
+  "status_only_baseline": {
+   "n": 55611,
+   "log_loss": 0.5435,
+   "brier": 0.1873,
+   "auc": 0.7237,
+   "played_rate": 0.5792,
+   "mean_p": 0.5727
+  },
+  "by_season": {
+   "2022-23": {
+    "C": 0.01,
+    "n": 13983,
+    "log_loss": 0.5633,
+    "brier": 0.1942,
+    "auc": 0.7212,
+    "played_rate": 0.5628,
+    "mean_p": 0.5799
+   },
+   "2023-24": {
+    "C": 0.01,
+    "n": 14200,
+    "log_loss": 0.5417,
+    "brier": 0.1867,
+    "auc": 0.7289,
+    "played_rate": 0.5973,
+    "mean_p": 0.5629
+   },
+   "2024-25": {
+    "C": 0.01,
+    "n": 15294,
+    "log_loss": 0.5364,
+    "brier": 0.1846,
+    "auc": 0.7414,
+    "played_rate": 0.575,
+    "mean_p": 0.583
+   },
+   "2025-26": {
+    "C": 0.01,
+    "n": 12134,
+    "log_loss": 0.5316,
+    "brier": 0.1836,
+    "auc": 0.7368,
+    "played_rate": 0.5822,
+    "mean_p": 0.5624
+   }
+  },
+  "by_status": {
+   "Probable": {
+    "n": 13940,
+    "log_loss": 0.3052,
+    "brier": 0.0826,
+    "auc": 0.4717,
+    "played_rate": 0.9095,
+    "mean_p": 0.9053
+   },
+   "Questionable": {
+    "n": 36612,
+    "log_loss": 0.6921,
+    "brier": 0.2495,
+    "auc": 0.4835,
+    "played_rate": 0.5297,
+    "mean_p": 0.5202
+   },
+   "Doubtful": {
+    "n": 5059,
+    "log_loss": 0.1248,
+    "brier": 0.0262,
+    "auc": 0.511,
+    "played_rate": 0.0269,
+    "mean_p": 0.0356
+   }
+  },
+  "by_checkpoint": {
+   "T24h": {
+    "n": 8566,
+    "log_loss": 0.5668,
+    "brier": 0.1953,
+    "auc": 0.7058,
+    "played_rate": 0.5789,
+    "mean_p": 0.5691
+   },
+   "T12h": {
+    "n": 9651,
+    "log_loss": 0.5656,
+    "brier": 0.1948,
+    "auc": 0.7084,
+    "played_rate": 0.5772,
+    "mean_p": 0.5693
+   },
+   "T6h": {
+    "n": 10027,
+    "log_loss": 0.5427,
+    "brier": 0.1872,
+    "auc": 0.7264,
+    "played_rate": 0.5729,
+    "mean_p": 0.5743
+   },
+   "T3h": {
+    "n": 11146,
+    "log_loss": 0.5308,
+    "brier": 0.1831,
+    "auc": 0.7368,
+    "played_rate": 0.5726,
+    "mean_p": 0.572
+   },
+   "T90m": {
+    "n": 10537,
+    "log_loss": 0.5262,
+    "brier": 0.1813,
+    "auc": 0.7389,
+    "played_rate": 0.5802,
+    "mean_p": 0.5745
+   },
+   "T30m": {
+    "n": 5684,
+    "log_loss": 0.5292,
+    "brier": 0.1824,
+    "auc": 0.7195,
+    "played_rate": 0.6049,
+    "mean_p": 0.5784
+   }
+  },
+  "calibration": [
+   {
+    "bin": "(0.02, 0.1]",
+    "n": 5059,
+    "mean_p": 0.0356,
+    "played": 0.0269
+   },
+   {
+    "bin": "(0.4, 0.6]",
+    "n": 36612,
+    "mean_p": 0.5202,
+    "played": 0.5297
+   },
+   {
+    "bin": "(0.75, 0.9]",
+    "n": 3524,
+    "mean_p": 0.8969,
+    "played": 0.9075
+   },
+   {
+    "bin": "(0.9, 1.0]",
+    "n": 10416,
+    "mean_p": 0.9082,
+    "played": 0.9101
+   }
+  ]
+ }
+}

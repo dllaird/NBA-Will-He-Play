@@ -30,7 +30,8 @@ function ReportStatus({ data }: { data: BoardResponse | null }) {
   )
 }
 
-const modelName = (n: string) => n.length <= 3 ? n.toUpperCase() : n[0].toUpperCase() + n.slice(1)   // glm -> GLM
+const MODEL_NAMES: Record<string, string> = { spline: "Spline", glm: "GLM", status: "Status only" }
+const modelName = (n: string) => MODEL_NAMES[n] ?? n[0].toUpperCase() + n.slice(1)
 
 /** Dropdown of the fitted models; switching it re-reads every player's chance from that model. */
 function ModelPicker({ models, value, onChange }: { models: ModelInfo[]; value: string; onChange: (m: string) => void }) {

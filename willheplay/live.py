@@ -380,7 +380,7 @@ def _score_day(rows: pd.DataFrame, date: str, pl: pd.DataFrame) -> pd.DataFrame:
         if scored.any():
             model = load(name)
             p[scored] = predict(model, last[scored])
-            why[scored] = explain(model, last[scored], load_meta(name)["reference"])
+            why[scored] = explain(model, last[scored], load_meta(name)["reference"], name=name)
         per_model[name] = (p, why)
     last["p_play"], last["why"] = per_model.get(current(), (pd.Series(np.nan, index=last.index), None))
     last["models"] = [{n: {"p_play": None if not s or pd.isna(p[i]) else round(float(p[i]), 4),

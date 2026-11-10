@@ -90,7 +90,7 @@ def main() -> None:
     # ---- 2. final model on every season
     C = choose_C(d, name)
     model = fit(d, C, name)
-    meta = {"model": name, "name": ARCHS[name][0], "C": C, "seasons": f"{seasons[0]} to {seasons[-1]}",
+    meta = {"model": name, "name": ARCHS[name][0], "C": None if name == "status" else C, "seasons": f"{seasons[0]} to {seasons[-1]}",
             "n_train": int(len(d)), "fitted": dt.date.today().isoformat(), "sklearn": sklearn.__version__,
             "reference": reference(d), "accuracy": accuracy}
     save(model, meta, name)

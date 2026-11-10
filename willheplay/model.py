@@ -9,6 +9,8 @@ Pick one with `server.py --model <name>` / `scripts/fit_model.py --model <name>`
   glm               the original compact model: every input enters linearly (numeric features on the log / z
                     scale prepare() gives them), plus status x hours-to-tip and status x recent-minutes, and a
                     team effect.
+  status            status alone, unpenalised: the historical play rate of Probable / Questionable / Doubtful.
+                    The baseline the others are measured against.
 
 The penalty strength C is chosen on the last 20% of the training seasons (by date). scripts/fit_model.py fits a
 model; willheplay.live scores with the one selected by use(). prepare() builds the inputs for both, so fitting and
@@ -110,6 +112,16 @@ def make_glm(C: float):
     return make_pipeline(FunctionTransformer(_glm_design), LogisticRegression(C=C, max_iter=5000))
 
 
+def _status_design(x: pd.DataFrame) -> np.ndarray:
+    return np.column_stack([(x["status"] == v).astype(float).values for v in LEVELS["status"][1:]])
+
+
+def make_status(C: float):
+    """Status dummies only, effectively unpenalised, so the fit is exactly each status's training play rate
+    (C is ignored)."""
+    return make_pipeline(FunctionTransformer(_status_design), LogisticRegression(C=1e6, max_iter=5000))
+
+
 def make_spline(C: float):
     onehot = _onehot
     base = ColumnTransformer([
@@ -126,6 +138,7 @@ def make_spline(C: float):
 ARCHS = {
     "spline": ("spline logistic regression", make_spline),
     "glm": ("logistic regression (GLM)", make_glm),
+    "status": ("status only (historical play rate)", make_status),
 }
 
 
@@ -229,9 +242,12 @@ def _phrase(f: str, r, up: bool) -> str:
     return "team usually plays through this kind of listing" if up else "team often sits players with this kind of listing"
 
 
-def explain(model, d: pd.DataFrame, ref: dict, max_factors: int = 3) -> list[str]:
+def explain(model, d: pd.DataFrame, ref: dict, max_factors: int = 3, name: str | None = None) -> list[str]:
     """One short sentence per row: the typical play rate for the status, then the biggest reasons this player is
-    above or below it."""
+    above or below it. The status-only model just states the rate."""
+    if (name or current()) == "status":
+        return [f"{r.status} players have played {ref[r.status]['play_rate']:.0%} of the time since 2021-22. "
+                "This option uses the status alone, nothing about the player." for r in d.itertuples(index=False)]
     lg = lambda p: np.log(np.clip(p, 1e-6, 1 - 1e-6) / (1 - np.clip(p, 1e-6, 1 - 1e-6)))
     base = lg(predict(model, d))
     eff = {}
