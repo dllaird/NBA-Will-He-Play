@@ -7,6 +7,8 @@ export interface Player {
   status: Status
   path: Status[]
   upgraded: boolean
+  /** listed Probable, Questionable or Doubtful earlier today, since ruled Out */
+  downgraded?: boolean
   reason: string | null
   p_play: number | null
   why: string | null

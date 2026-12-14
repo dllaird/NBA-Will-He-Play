@@ -10,9 +10,10 @@ update(date) does, for the season containing `date`:
   5. write data/live/board_<date>.json for the web app (server.py)
 
 Who is on the board: every player whose latest status for a game that day is Probable, Questionable or Doubtful
-(G League assignments excluded), with the model's chance he plays. Players listed Out are left off. Players who
-were listed earlier that day but were later upgraded to Available or dropped from the report stay on the board,
-marked as upgraded. After a game ends each player shows whether he played. Everything is cached under data/live/.
+(G League assignments excluded), with the model's chance he plays. Players listed only Out are left off. Players
+who were listed earlier that day but were later upgraded to Available or dropped from the report stay on the board,
+marked as upgraded, at the bottom of their team; those later ruled Out stay too, marked as downgraded, at the top.
+After a game ends each player shows whether he played. Everything is cached under data/live/.
 """
 from __future__ import annotations
 
@@ -365,10 +366,10 @@ def _score_day(rows: pd.DataFrame, date: str, pl: pd.DataFrame) -> pd.DataFrame:
     cleared = last.rt < last.team_last                 # dropped from his team's latest report
     last.loc[cleared, "status"] = "Cleared"
     last["path"] = [p + ["Cleared"] if c else p for p, c in zip(last.path, cleared)]
-    # on the board: currently Probable / Questionable / Doubtful, or upgraded today to Available / off the report
-    # from one of those (players listed only Available or Out are left off)
+    # on the board: currently Probable / Questionable / Doubtful, or moved today from one of those to Available /
+    # off the report (upgraded) or to Out (downgraded). Players listed only Available or Out are left off.
     was_listed = np.array([any(s in MODEL_STATUSES for s in p) for p in last.path], dtype=bool)
-    last = last[last.status.isin(MODEL_STATUSES) | (last.status.isin(["Available", "Cleared"]) & was_listed)]
+    last = last[last.status.isin(MODEL_STATUSES) | (last.status.isin(["Available", "Cleared", "Out"]) & was_listed)]
     if last.empty:
         return pd.DataFrame()
     last = last.reset_index(drop=True)
@@ -393,10 +394,11 @@ def _score_day(rows: pd.DataFrame, date: str, pl: pd.DataFrame) -> pd.DataFrame:
     out = pd.DataFrame({
         "game_id": last.game_id, "team_code": last.team_code, "person_id": last.person_id.astype(int),
         "name": last.player_name.map(_display_name), "status": last.status, "path": last.path,
-        "upgraded": ~scored, "reason": last.reason_raw.map(_reason_text),
+        "upgraded": last.status.isin(["Available", "Cleared"]), "downgraded": last.status.eq("Out"),
+        "reason": last.reason_raw.map(_reason_text),
         "p_play": last.p_play.round(4).astype(object).where(scored, None), "why": last.why, "models": last.models,
         "result": last.result, "minutes": last.minutes.astype(object).where(last.minutes.notna(), None)})
-    order = {"Questionable": 0, "Doubtful": 1, "Probable": 2}
+    order = {"Out": -1, "Questionable": 0, "Doubtful": 1, "Probable": 2}    # ruled out first, upgraded last
     out = out.assign(_o=last.status.map(order).fillna(3), _p=-last.p_play.fillna(-1)).sort_values(
         ["game_id", "team_code", "_o", "_p", "name"]).drop(columns=["_o", "_p"])
     out.attrs["latest_report"] = day.rt.max()

@@ -7,14 +7,15 @@ import type { Game, Player, Team } from "@/types"
 
 interface Row { game: Game; team: Team; opp: Team; pl: Player }
 
-const STATUS_ORDER: Record<string, number> = { Doubtful: 0, Questionable: 1, Probable: 2, Available: 3, Cleared: 4 }
+const STATUS_ORDER: Record<string, number> = { Out: -1, Doubtful: 0, Questionable: 1, Probable: 2, Available: 3, Cleared: 4 }
 const COLUMNS: { key: string; label: string; value: (r: Row) => string | number | null; className?: string }[] = [
   { key: "team", label: "team", value: r => r.team.name, className: "max-md:hidden" },
   { key: "name", label: "player", value: r => r.pl.name },
   { key: "status", label: "status", value: r => STATUS_ORDER[r.pl.status] ?? 9 },
   { key: "reason", label: "injury", value: r => (r.pl.reason || "").toLowerCase(), className: "max-lg:hidden" },
   { key: "time", label: "game", value: r => r.game.tip_utc + r.game.game_id, className: "max-sm:hidden" },
-  { key: "p", label: "chance", value: r => r.pl.p_play, className: "text-right" },
+  // ruled out today counts as below any chance, so those players lead the default (least likely first) order
+  { key: "p", label: "chance", value: r => r.pl.downgraded ? -1 : r.pl.p_play, className: "text-right" },
 ]
 
 export function ListView({ games }: { games: Game[] }) {
@@ -52,7 +53,7 @@ export function ListView({ games }: { games: Game[] }) {
         </TableHeader>
         <TableBody>
           {rows.map(({ game, team, pl, opp }) => (
-            <TableRow key={game.game_id + pl.person_id} className={cn("hover:bg-muted/50", pl.upgraded && "opacity-50")}>
+            <TableRow key={game.game_id + pl.person_id} className={cn("hover:bg-muted/50", (pl.upgraded || pl.downgraded) && "opacity-50")}>
               <TableCell className="px-2 sm:px-3 max-md:hidden">
                 <span className="flex items-center gap-2"><img src={LOGO(team.team_id)} alt="" className="size-4" /><span className="text-purple">{team.code.toLowerCase()}</span></span>
               </TableCell>
@@ -69,8 +70,8 @@ export function ListView({ games }: { games: Game[] }) {
                 <span className="ml-2 text-accent">{game.state === "final" ? "final" : game.state === "live" ? "live" : game.tip_et}</span>
               </TableCell>
               <TableCell className="px-2 sm:px-3 text-right">
-                {pl.upgraded || pl.p_play == null
-                  ? <span className="text-xs text-muted-foreground">{pl.status === "Cleared" ? "off report" : "available"}</span>
+                {pl.upgraded || pl.downgraded || pl.p_play == null
+                  ? <span className="text-xs text-muted-foreground">{pl.downgraded ? "ruled out" : pl.status === "Cleared" ? "off report" : "available"}</span>
                   : <span className={cn("inline-flex items-center gap-1.5 font-semibold tabular-nums", TONE_TEXT[tone(pl.p_play)])}>
                       {pct(pl.p_play)}<Why text={pl.why} />
                     </span>}

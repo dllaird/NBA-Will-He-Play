@@ -10,8 +10,9 @@ report, with the chance each one actually plays tonight.
 - **?** next to a percentage explains it in plain language, e.g. *"Questionable players play 53% of the time.
   Higher because: listed 11 games in a row, played through it last game."*
 - The NBA publishes a report every 15 minutes; the board picks each one up within seconds of release.
-- Players listed **Out** aren't shown. Players upgraded or dropped from the report stay on the board, dimmed, and
-  after a game each player shows whether they played.
+- Players listed only **Out** aren't shown. Players who were on the board earlier in the day stay on it, dimmed:
+  those ruled Out move to the top, those upgraded or dropped from the report to the bottom. After a game each
+  player shows whether they played.
 
 ## Run it
 

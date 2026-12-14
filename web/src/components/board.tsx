@@ -94,7 +94,7 @@ export function Result({ result, minutes }: { result: Player["result"]; minutes:
 
 function PlayerRow({ pl }: { pl: Player }) {
   return (
-    <li className={cn("grid grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5 hover:bg-muted/50", pl.upgraded && "opacity-50")}>
+    <li className={cn("grid grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2.5 hover:bg-muted/50", (pl.upgraded || pl.downgraded) && "opacity-50")}>
       <Headshot id={pl.person_id} />
       <div className="min-w-0">
         <div className="flex items-center gap-2">
@@ -105,8 +105,8 @@ function PlayerRow({ pl }: { pl: Player }) {
         <div className="truncate text-xs text-muted-foreground">{pl.reason || "no reason given"}</div>
       </div>
       <div className="w-20 text-right sm:w-24">
-        {pl.upgraded || pl.p_play == null
-          ? <div className="text-xs text-muted-foreground">{pl.status === "Cleared" ? "off report" : "upgraded"}</div>
+        {pl.upgraded || pl.downgraded || pl.p_play == null
+          ? <div className="text-xs text-muted-foreground">{pl.downgraded ? "ruled out" : pl.status === "Cleared" ? "off report" : "upgraded"}</div>
           : <Meter p={pl.p_play} why={pl.why} />}
       </div>
     </li>
