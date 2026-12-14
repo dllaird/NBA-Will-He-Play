@@ -57,6 +57,7 @@ jobs:
         run: |
           echo "visibility: ${{ github.repository_visibility }}"
           mkdir site && cp -r web/dist/. site/
+          echo "visibility=${{ github.repository_visibility }} event=${{ github.event_name }}" > site/test.txt
           git init -q site
           git -C site config user.name "github-actions[bot]"
           git -C site config user.email "41898282+github-actions[bot]@users.noreply.github.com"

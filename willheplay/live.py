@@ -2,8 +2,8 @@
 
 update(date) does, for the season containing `date`:
   1. schedule, box scores and player list from the NBA's public data files (this season + last season, cached)
-  2. injury-report PDFs: the last report of each earlier game day (for listing streaks and records)
-     and every 15-minute report of `date`
+  2. injury-report PDFs: every 15-minute report of `date` and of the day before (when today's games are first
+     listed), and three reports of each earlier game day (for listing streaks and records)
   3. parse and match rows to games, teams and players
   4. build the model's features (willheplay.dataset.features), adding each player's career Questionable record
      from models/player_history.csv
@@ -282,18 +282,24 @@ def _fetch_reports(games: pd.DataFrame, date: str) -> dict:
 
     d0 = dt.date.fromisoformat(date)
     first_tip = games.groupby("game_date").tip_time_utc.min()
-    for day, tip in first_tip.items():                # earlier game days: last report before the first tip
+    # Earlier game days: the last report before the first tip, and the ones 3 and 6 hours before it. Those three
+    # catch nearly every player who was listed that day, which is what streaks and Questionable records count.
+    for day, tip in first_tip.items():
         d = dt.date.fromisoformat(day)
         if d >= d0:
             break
-        t = (tip.tz_convert(ET) - pd.Timedelta(minutes=15)).floor("15min")
-        while t.date() == d and t.hour >= 6:
-            if slot(d, t.hour, t.minute) == "200":
-                break
-            t -= pd.Timedelta(minutes=15)
-    for h in range(24):                               # the day itself: every 15-minute report
-        for m in (0, 15, 30, 45):
-            slot(d0, h, m)
+        for hours in (0.25, 3, 6):
+            t = (tip.tz_convert(ET) - pd.Timedelta(hours=hours)).floor("15min")
+            while t.date() == d and t.hour >= 6:
+                if slot(d, t.hour, t.minute) == "200":
+                    break
+                t -= pd.Timedelta(minutes=15)
+    # The day itself and the day before: every 15-minute report. Today's games are first listed the day before,
+    # and the trend and time-on-report inputs are measured from those reports.
+    for d in (d0 - dt.timedelta(days=1), d0):
+        for h in range(24):
+            for m in (0, 15, 30, 45):
+                slot(d, h, m)
     return done
 
 
