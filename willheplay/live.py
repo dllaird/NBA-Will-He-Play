@@ -1,7 +1,7 @@
 """Live board: fetch today's injury reports and score every player listed Probable, Questionable or Doubtful.
 
 update(date) does, for the season containing `date`:
-  1. schedule, game logs and player list from stats.nba.com (this season + last season, cached)
+  1. schedule, box scores and player list from the NBA's public data files (this season + last season, cached)
   2. injury-report PDFs: the last report of each earlier game day (for listing streaks and records)
      and every 15-minute report of `date`
   3. parse and match rows to games, teams and players
@@ -20,8 +20,10 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import json
+import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
@@ -39,7 +41,7 @@ from .pipeline.util import RateLimiter, atomic_write_bytes
 ET = ZoneInfo("America/New_York")
 LIVE = DATA / "live"
 STATUS_FILE = LIVE / "update_status.json"
-_rl_rep, _rl_nba = RateLimiter(1.0), RateLimiter(1.6)
+_rl_rep = RateLimiter(1.0)
 _lock = threading.Lock()
 
 
@@ -77,27 +79,55 @@ def _write_status(**kw) -> None:
     STATUS_FILE.write_text(json.dumps(s, indent=1))
 
 
-# ------------------------------------------------------------------ stats.nba.com
-def _nba(factory, name: str, refresh: bool) -> dict:
-    p = LIVE / "nba" / f"{name}.json"
+# ------------------------------------------------------------------ NBA data files
+# The JSON files nba.com's own pages load. They answer from any network (stats.nba.com does not answer cloud
+# servers, GitHub's included), and a box score is the same record the model was fitted on.
+FEED = "https://nba-prod-us-east-1-mediaops-stats.s3.amazonaws.com/NBA"
+_http = requests.Session()
+_http.headers.update({"User-Agent": USER_AGENT})
+
+
+def _feed(path: str) -> dict | None:
+    """One data file, or None if it does not exist (the store answers 403 for a missing file)."""
+    r = _http.get(FEED + path, timeout=60)
+    if r.status_code in (403, 404):
+        return None
+    r.raise_for_status()
+    return r.json()
+
+
+def _write(p, text: str) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
-    if p.exists() and not refresh:
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(p)
+
+
+def _cached_feed(path: str, name: str, max_age_min: float, refresh: bool, check=None) -> dict:
+    """A data file kept in data/live/nba/<name>.json. With refresh it is downloaded again once the copy is older
+    than max_age_min; if that download fails the old copy is used."""
+    p = LIVE / "nba" / f"{name}.json"
+    if p.exists() and (not refresh or time.time() - p.stat().st_mtime < max_age_min * 60):
         return json.loads(p.read_text(encoding="utf-8"))
-    _rl_nba.wait()
-    d = factory().get_dict()
-    p.write_text(json.dumps(d), encoding="utf-8")
+    try:
+        d = _feed(path)
+        if d is None:
+            raise RuntimeError(f"{path} is missing")
+        if check:
+            check(d)
+    except Exception:
+        if p.exists():
+            return json.loads(p.read_text(encoding="utf-8"))
+        raise
+    _write(p, json.dumps(d))
     return d
 
 
-def _rs(d: dict, i: int = 0) -> pd.DataFrame:
-    rs = d.get("resultSets") or d.get("resultSet")
-    rs = [rs] if isinstance(rs, dict) else rs
-    return pd.DataFrame(rs[i]["rowSet"], columns=rs[i]["headers"])
-
-
 def _schedule_json(season: str, refresh: bool) -> dict:
-    from nba_api.stats.endpoints import scheduleleaguev2
-    return _nba(lambda: scheduleleaguev2.ScheduleLeagueV2(season=season, timeout=90), f"schedule_{season}", refresh)
+    def check(d):                                     # the file always holds the season in progress
+        if d["leagueSchedule"]["seasonYear"] != season:
+            raise RuntimeError(f"the NBA's schedule file is for {d['leagueSchedule']['seasonYear']}, not {season}")
+    return _cached_feed("/staticData/scheduleLeagueV2.json", f"schedule_{season}", 30, refresh, check)
 
 
 def _schedule(season: str, refresh: bool = True) -> pd.DataFrame:
@@ -120,19 +150,89 @@ def _schedule(season: str, refresh: bool = True) -> pd.DataFrame:
     return g
 
 
-def _gamelogs(season: str, refresh: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
-    from nba_api.stats.endpoints import leaguegamelog
-    pl = _rs(_nba(lambda: leaguegamelog.LeagueGameLog(season=season, player_or_team_abbreviation="P", timeout=90),
-                  f"gamelog_P_{season}", refresh))
-    tl = _rs(_nba(lambda: leaguegamelog.LeagueGameLog(season=season, player_or_team_abbreviation="T", timeout=90),
-                  f"gamelog_T_{season}", refresh))
-    return pl[pl.GAME_ID.str.startswith("002")], tl[tl.GAME_ID.str.startswith("002")]
+def _player_index(refresh: bool) -> pd.DataFrame:
+    """This season's players: team, pid, name."""
+    d = _cached_feed("/staticData/playerIndex.json", "player_index", 360, refresh)
+    rs = d["resultSets"][0]
+    df = pd.DataFrame(rs["rowSet"], columns=rs["headers"])
+    name = (df.PLAYER_FIRST_NAME.fillna("") + " " + df.PLAYER_LAST_NAME.fillna("")).str.strip()
+    return pd.DataFrame({"team": df.TEAM_ABBREVIATION, "pid": df.PERSON_ID, "name": name})
 
 
-def _players(season: str, refresh: bool) -> pd.DataFrame:
-    from nba_api.stats.endpoints import commonallplayers
-    return _rs(_nba(lambda: commonallplayers.CommonAllPlayers(season=season, is_only_current_season=1, timeout=90),
-                    f"allplayers_{season}", refresh))
+def _seconds(minutes) -> int:
+    """'PT18M38.00S' -> 1118"""
+    m = re.fullmatch(r"PT(?:(\d+)M)?(?:([\d.]+)S)?", minutes or "")
+    return int(m.group(1) or 0) * 60 + int(float(m.group(2) or 0)) if m else 0
+
+
+def _box_score(gid: str):
+    """(game, players) from one game's box score file, None if there is no file, or the error if it can't be read."""
+    try:
+        d = _feed(f"/liveData/boxscore/boxscore_{gid}.json")
+        if d is None:
+            return None
+        g = d["game"]
+        h, a = g["homeTeam"], g["awayTeam"]
+        game = {"game_id": gid, "tip_time_utc": g["gameTimeUTC"], "game_status": int(g["gameStatus"]),
+                "status_text": str(g.get("gameStatusText") or "").strip(), "home": h["teamTricode"],
+                "away": a["teamTricode"], "home_score": h.get("score"), "away_score": a.get("score")}
+        players = [{"game_id": gid, "team": t["teamTricode"], "person_id": int(p["personId"]),
+                    "name": f"{p.get('firstName') or ''} {p.get('familyName') or ''}".strip(),
+                    "seconds": _seconds((p.get("statistics") or {}).get("minutes"))}
+                   for t in (h, a) for p in t.get("players") or []]
+        return game, players
+    except Exception as e:
+        return e
+
+
+GAME_COLS = ["game_id", "tip_time_utc", "game_status", "status_text", "home", "away", "home_score", "away_score"]
+PLAYER_COLS = ["game_id", "team", "person_id", "name", "seconds"]
+
+
+def _season_box(season: str, game_ids: list[str] | None, refresh: bool) -> tuple[pd.DataFrame, pd.DataFrame, list]:
+    """Box scores of a season: (finished games, their players, games still in progress).
+
+    Each finished game is read once and kept in data/live/nba/box_games_<season>.parquet and
+    box_players_<season>.parquet (one row per player in the box score: game_id, team, person_id, name, seconds).
+    game_ids are the games to have (the ones that have tipped off); None means the whole season, which is read
+    once and then marked complete - that is how last season is loaded."""
+    gp, pp = LIVE / "nba" / f"box_games_{season}.parquet", LIVE / "nba" / f"box_players_{season}.parquet"
+    done = LIVE / "nba" / f"box_complete_{season}"
+    games = pd.read_parquet(gp) if gp.exists() and pp.exists() else pd.DataFrame(columns=GAME_COLS)
+    players = pd.read_parquet(pp) if gp.exists() and pp.exists() else pd.DataFrame(columns=PLAYER_COLS)
+    whole = game_ids is None
+    if whole:                                         # regular-season ids run 002YY00001 .. 002YY01230
+        game_ids = [] if done.exists() else [f"002{season[2:4]}{n:05d}" for n in range(1, 1261)]
+    elif not refresh and gp.exists():
+        game_ids = []
+    have = set(games.game_id)
+    todo = [g for g in game_ids if g not in have]
+    live = []
+    if todo:
+        with ThreadPoolExecutor(8) as ex:
+            got = list(ex.map(_box_score, todo))
+        errors = [r for r in got if isinstance(r, Exception)]
+        final = [r for r in got if isinstance(r, tuple) and r[0]["game_status"] == 3]
+        live = [r[0] for r in got if isinstance(r, tuple) and r[0]["game_status"] != 3]
+        if final:
+            games = pd.concat([games, pd.DataFrame([g for g, _ in final], columns=GAME_COLS)], ignore_index=True)
+            players = pd.concat([players, pd.DataFrame([p for _, ps in final for p in ps], columns=PLAYER_COLS)],
+                                ignore_index=True)
+            for df, p in ((games, gp), (players, pp)):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                tmp = p.with_name(p.name + ".tmp")
+                df.to_parquet(tmp, index=False)
+                tmp.replace(p)
+        if whole:
+            if errors:                                # keep what was read; the next update reads the rest
+                raise RuntimeError(f"{len(errors)} of last season's box scores failed to load: {errors[0]!r}")
+            done.write_text(dt.datetime.now(ET).isoformat(timespec="seconds"))
+    games = games.assign(tip_time_utc=pd.to_datetime(games.tip_time_utc, utc=True))
+    games["game_date"] = games.tip_time_utc.dt.tz_convert(ET).dt.strftime("%Y-%m-%d")
+    games["season"] = season
+    players = players.astype({"person_id": int, "seconds": int})
+    players["played"] = players.seconds > 0
+    return games, players, live
 
 
 # ------------------------------------------------------------------ injury reports
@@ -150,7 +250,9 @@ def _fetch_reports(games: pd.DataFrame, date: str) -> dict:
     def slot(d: dt.date, h: int, m: int) -> str:
         fn = quarter_name(d, h, m)
         t = dt.datetime(d.year, d.month, d.day, h, m, tzinfo=ET)
-        if fn in done and done[fn]["http_status"] in ("200", "403", "404"):
+        # a report logged as downloaded but with no file left (an update cut off part-way) is downloaded again
+        kept = (rep_dir / fn).exists() or (LIVE / "parsed" / (fn + ".parquet")).exists()
+        if fn in done and (done[fn]["http_status"] in ("403", "404") or (done[fn]["http_status"] == "200" and kept)):
             return done[fn]["http_status"]
         if t > dt.datetime.now(ET):
             return "future"
@@ -205,6 +307,8 @@ def _parse_reports(done: dict) -> pd.DataFrame:
         cache.parent.mkdir(parents=True, exist_ok=True)
         if cache.exists():
             df = pd.read_parquet(cache)
+        elif not (LIVE / "reports" / fn).exists():    # neither the parsed copy nor the PDF: nothing to read
+            continue
         else:
             _, rows = parse_pdf(LIVE / "reports" / fn)
             df = pd.DataFrame(rows, columns=["page", "row_top", "game_date", "game_time", "matchup", "team",
@@ -253,24 +357,6 @@ def _match(li: pd.DataFrame, games: pd.DataFrame, cands: list[pd.DataFrame]) -> 
 
 
 # ------------------------------------------------------------------ features + board
-def _prior_games(tl: pd.DataFrame, season: str) -> pd.DataFrame:
-    t = tl[["GAME_ID", "GAME_DATE", "TEAM_ABBREVIATION", "MATCHUP"]].copy()
-    t["is_home"] = t.MATCHUP.str.contains("vs.", regex=False)
-    h = t[t.is_home].rename(columns={"TEAM_ABBREVIATION": "home"})[["GAME_ID", "GAME_DATE", "home"]]
-    a = t[~t.is_home].rename(columns={"TEAM_ABBREVIATION": "away"})[["GAME_ID", "away"]]
-    g = h.merge(a, on="GAME_ID").rename(columns={"GAME_ID": "game_id", "GAME_DATE": "game_date"})
-    g["tip_time_utc"] = pd.to_datetime(g.game_date + " 23:00", utc=True)
-    g["season"] = season
-    return g
-
-
-def _box(pl: pd.DataFrame) -> pd.DataFrame:
-    b = pl[["GAME_ID", "PLAYER_ID", "MIN"]].rename(columns={"GAME_ID": "game_id", "PLAYER_ID": "person_id"})
-    b["seconds"] = pd.to_numeric(b.MIN, errors="coerce").fillna(0) * 60
-    b["played"] = b.seconds > 0
-    return b[["game_id", "person_id", "seconds", "played"]]
-
-
 def _display_name(raw: str) -> str:
     """'Porter Jr., Kevin' -> 'Kevin Porter Jr.'"""
     last, _, first = str(raw).partition(",")
@@ -286,16 +372,22 @@ def _reason_text(raw) -> str:
 def build_board(date: str, fetch: bool = True, refresh_stats: bool = True) -> dict:
     season = season_of(date)
     prev = prior_season(season)
-    games = _schedule(season, refresh=refresh_stats or not (LIVE / "nba" / f"schedule_{season}.json").exists())
+    games = _schedule(season, refresh=refresh_stats)
+    # box scores: every game that has tipped off this season, and all of last season
+    started = games[games.tip_time_utc <= pd.Timestamp.now(tz="UTC")].game_id.tolist()
+    finished, box, in_progress = _season_box(season, started, refresh=refresh_stats)
+    games0, box0, _ = _season_box(prev, None, refresh=False)
+    # the box score is the live word on a game's state and score; the schedule file can lag behind it
+    now = pd.DataFrame(in_progress + finished[GAME_COLS].to_dict("records"), columns=GAME_COLS).set_index("game_id")
+    for c in ("game_status", "status_text", "home_score", "away_score"):
+        games[c] = games.game_id.map(now[c]).where(games.game_id.isin(now.index), games[c])
+    boxed = set(finished.game_id)
     day_games = games[games.game_date == date].sort_values(["tip_time_utc", "game_id"])
     names = available()
     board = {"date": date, "default_model": current(), "latest_report_et": None, "games": [],
              "models": [{"name": n, "label": ARCHS[n][0],
                          **{k: load_meta(n).get("accuracy", {}).get("all", {}).get(k) for k in ("log_loss", "auc")}}
                         for n in names]}
-    pl, tl = _gamelogs(season, refresh=refresh_stats)
-    pl0, tl0 = _gamelogs(prev, refresh=False)
-    cap, cap0 = _players(season, refresh=refresh_stats), _players(prev, refresh=False)
     if fetch:
         done = _fetch_reports(games, date)
     else:
@@ -304,9 +396,8 @@ def build_board(date: str, fetch: bool = True, refresh_stats: bool = True) -> di
     raw = _parse_reports(done)
     players = pd.DataFrame()
     if not raw.empty:
-        cands = [pl[["TEAM_ABBREVIATION", "PLAYER_ID", "PLAYER_NAME"]].set_axis(["team", "pid", "name"], axis=1),
-                 cap[["TEAM_ABBREVIATION", "PERSON_ID", "DISPLAY_FIRST_LAST"]].set_axis(["team", "pid", "name"], axis=1),
-                 cap0[["TEAM_ABBREVIATION", "PERSON_ID", "DISPLAY_FIRST_LAST"]].set_axis(["team", "pid", "name"], axis=1)]
+        named = lambda b: b[["team", "person_id", "name"]].set_axis(["team", "pid", "name"], axis=1)
+        cands = [named(box), _player_index(refresh_stats), named(box0)]   # this season's games, rosters, last season
         li = _match(raw, games, cands)
         li = li[li.player_name_raw.notna()]
         tip = pd.to_datetime(li.tip_time_utc, utc=True)
@@ -318,10 +409,10 @@ def build_board(date: str, fetch: bool = True, refresh_stats: bool = True) -> di
             "team_not_yet_submitted": li.team_not_yet_submitted.fillna(False).astype(bool),
             "minutes_to_tip": (tip - li.published_utc).dt.total_seconds() / 60})
         li = li[li.report_published_et <= pd.Timestamp.now(tz="UTC")]
-        allgames = pd.concat([games[["game_id", "season", "game_date", "home", "away", "tip_time_utc"]],
-                              _prior_games(tl0, prev)], ignore_index=True)
-        rows = features(li, allgames, pd.concat([_box(pl), _box(pl0)], ignore_index=True))
-        players = _score_day(rows, date, pl)
+        cols = ["game_id", "season", "game_date", "home", "away", "tip_time_utc"]
+        rows = features(li, pd.concat([games[cols], games0[cols]], ignore_index=True),
+                        pd.concat([box, box0], ignore_index=True)[["game_id", "person_id", "seconds", "played"]])
+        players = _score_day(rows, date, box)
         if not players.empty:
             board["latest_report_et"] = players.attrs["latest_report"].tz_convert(ET).isoformat(timespec="seconds")
 
@@ -333,7 +424,7 @@ def build_board(date: str, fetch: bool = True, refresh_stats: bool = True) -> di
         for side in ("away", "home"):
             code = getattr(g, side)
             tp = p[p.team_code == code].copy() if not p.empty else p
-            if state == "final" and not tp.empty:      # the game log lists only players who got minutes
+            if g.game_id in boxed and not tp.empty:    # not in a finished game's box score: did not play
                 tp["result"] = tp.result.fillna("dnp")
             game["teams"].append({
                 "side": side, "code": code, "team_id": int(getattr(g, f"{side}_id")),
@@ -346,7 +437,7 @@ def build_board(date: str, fetch: bool = True, refresh_stats: bool = True) -> di
     return board
 
 
-def _score_day(rows: pd.DataFrame, date: str, pl: pd.DataFrame) -> pd.DataFrame:
+def _score_day(rows: pd.DataFrame, date: str, box: pd.DataFrame) -> pd.DataFrame:
     """One row per player on the board for a game on `date` (see the module docstring), with the model's chance."""
     if HISTORY.exists():                               # career Questionable record before this season
         h = pd.read_csv(HISTORY)
@@ -387,7 +478,6 @@ def _score_day(rows: pd.DataFrame, date: str, pl: pd.DataFrame) -> pd.DataFrame:
     last["models"] = [{n: {"p_play": None if not s or pd.isna(p[i]) else round(float(p[i]), 4),
                            "why": why[i] if s and isinstance(why[i], str) else None}
                        for n, (p, why) in per_model.items()} for i, s in zip(last.index, scored)]
-    box = _box(pl)
     mins = dict(zip(zip(box.game_id, box.person_id.astype(int)), box.seconds / 60))
     last["minutes"] = [mins.get((g, int(p))) for g, p in zip(last.game_id, last.person_id)]
     last["result"] = [None if m is None else ("played" if m > 0 else "dnp") for m in last.minutes]

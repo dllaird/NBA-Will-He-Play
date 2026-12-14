@@ -11,7 +11,13 @@ import { GameCard } from "@/components/board"
 import { ListView } from "@/components/list-view"
 import type { BoardResponse, Game, ModelInfo } from "@/types"
 
-const POLL_MS = 5000   // the server rescores as soon as each 15-minute report is published; this just picks it up
+// The board comes from server.py (/api/board). The hosted build (GitHub Pages, VITE_BOARD_URL=board.json) has no
+// server: it reads a file with the same JSON, which publish.py replaces after every injury report.
+const BOARD_URL: string = import.meta.env.VITE_BOARD_URL || "/api/board"
+const HOSTED = BOARD_URL !== "/api/board"
+const POLL_MS = HOSTED ? 20000 : 5000   // the board is rescored as each 15-minute report is published; this picks it up
+// the hosted file is cached by GitHub for 10 minutes unless each poll asks for a new address
+const boardUrl = () => HOSTED ? `${BOARD_URL}?t=${Math.floor(Date.now() / POLL_MS)}` : BOARD_URL
 const clock = (iso?: string) => iso ? new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""
 
 /** Which injury report the board reflects (or whether it is still loading / failed), shown in the top bar. */
@@ -79,7 +85,7 @@ export default function App() {
 
   useEffect(() => {
     let stop = false
-    const load = () => fetch("/api/board").then(r => r.json()).then((d: BoardResponse) => { if (!stop) setData(d) }).catch(() => {})
+    const load = () => fetch(boardUrl(), { cache: "no-store" }).then(r => r.json()).then((d: BoardResponse) => { if (!stop) setData(d) }).catch(() => {})
     load()
     const t = setInterval(load, POLL_MS)
     return () => { stop = true; clearInterval(t) }

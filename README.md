@@ -30,6 +30,21 @@ downloads today's reports and this season's schedule and box scores (a minute or
 
 To work on the page with hot reload, keep `server.py` running and run `npm run dev` (http://localhost:5173).
 
+## The hosted site
+
+GitHub can run all of it for free while the repository is public, with no computer of your own involved:
+
+- `.github/workflows/site.yml` builds the page, scores the board and pushes both to the `gh-pages` branch.
+  A run stays up for about five hours, republishing within seconds of each 15-minute injury report, and the
+  schedule starts the next run. When no game is left that day a run publishes once and stops.
+- GitHub Pages serves that branch. Turn it on once under **Settings > Pages**: source *Deploy from a branch*,
+  branch `gh-pages`, folder `/ (root)`. The site is then at `https://<user>.github.io/<repository>/`.
+- The hosted page has no server behind it: it reads `board.json` (what `server.py` serves at `/api/board`),
+  which `publish.py` rewrites after every report.
+
+Schedule, box scores and rosters come from the NBA's public data files rather than stats.nba.com, which does
+not answer GitHub's servers.
+
 ## The models
 
 Three models ship in `models/`, and the server scores every player with each. All are logistic regressions on
