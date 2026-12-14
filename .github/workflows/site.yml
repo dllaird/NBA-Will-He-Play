@@ -13,7 +13,7 @@ on:
     - cron: "7,37 * * * *"
   workflow_dispatch:
   push:
-    branches: [main, github-pages-site]
+    branches: [main]
     paths-ignore: ["README.md"]
 
 permissions:
@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.repository_visibility == 'public' || github.ref_name == 'github-pages-site'
+    if: github.repository_visibility == 'public'
     runs-on: ubuntu-latest
     timeout-minutes: 345
     steps:
@@ -55,14 +55,12 @@ jobs:
           restore-keys: live-
       - name: Score the board and publish it after every injury report
         run: |
-          echo "visibility: ${{ github.repository_visibility }}"
           mkdir site && cp -r web/dist/. site/
-          echo "visibility=${{ github.repository_visibility }} event=${{ github.event_name }}" > site/test.txt
           git init -q site
           git -C site config user.name "github-actions[bot]"
           git -C site config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git -C site remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          python -W ignore publish.py site --watch ${{ github.ref_name == 'main' && 320 || 20 }} --push
+          python -W ignore publish.py site --watch 320 --push
       - name: Keep the downloads for the next run
         if: always()
         uses: actions/cache/save@v4
